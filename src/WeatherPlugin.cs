@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace TSDynamicWeatherEffects
 {
-    [BepInPlugin("com.g4ndja.talespire.dynamicweather", "TSDynamicWeatherEffects", "0.4.1")]
+    [BepInPlugin("com.g4ndja.talespire.dynamicweather", "TSDynamicWeatherEffects", "0.4.2")]
     [DefaultExecutionOrder(-1000)]
     public sealed class WeatherPlugin : BaseUnityPlugin
     {

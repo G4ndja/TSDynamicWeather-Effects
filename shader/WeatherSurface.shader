@@ -16,8 +16,8 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
             float4 _MainTex_TexelSize;
             float4x4 _WeatherInvProjection, _WeatherCameraToWorld;
-            float4 _WeatherRegion, _WeatherParams;
-            float _WeatherPuddles;
+            float4 _WeatherRegion;
+            float _WeatherWetness, _WeatherPuddles;
 
             struct Varyings
             {
@@ -47,32 +47,6 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                 return mul(_WeatherCameraToWorld, float4(view.xyz / view.w, 1.0)).xyz;
             }
 
-            float3 HashCell(float2 cell)
-            {
-                float3 seed = frac(cell.xyx * float3(0.1031, 0.1030, 0.0973));
-                seed += dot(seed, seed.yxz + 33.33);
-                return frac((seed.xxy + seed.yzz) * seed.zyx);
-            }
-
-            float3 Drop(float2 uv)
-            {
-                float2 scale = float2(7.0 * _WeatherParams.w, 7.0);
-                float2 grid = uv * scale;
-                float lane = floor(grid.x);
-                grid.y += _WeatherParams.z * (0.3 + 0.17 * HashCell(float2(lane, 16)).x);
-                float2 id = floor(grid);
-                float3 random = HashCell(id);
-                float weight = smoothstep(random.x * 0.9, random.x * 0.9 + 0.14, _WeatherParams.y);
-                float2 center = float2(lerp(0.20, 0.80, random.y), lerp(0.27, 0.72, random.z));
-                float size = lerp(0.045, 0.105, random.z);
-                float2 local = (frac(grid) - center) / float2(size, size * 1.38);
-                float shape = dot(local, local);
-                float dome = saturate(1.0 - shape);
-                float rim = smoothstep(0.38, 0.82, shape) * (1.0 - smoothstep(0.85, 1.0, shape));
-                float glint = rim * saturate(0.62 - local.y * 0.8);
-                return float3(local * dome * 0.005 * weight, glint * weight);
-            }
-
             half4 SurfaceFragment(Varyings input) : SV_Target
             {
                 half4 scene = tex2D(_MainTex, input.colorUv);
@@ -95,7 +69,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                     // Match visible geometry to the exposed collision surface in this board cell.
                     // Lower floors and geometry above the known surface (such as minis) stay dry.
                     float exposed = 1.0 - smoothstep(0.12, 0.30, abs(world.y - heights.x));
-                    float wet = _WeatherParams.x * exposed;
+                    float wet = _WeatherWetness * exposed;
                     float grazing = 1.0 - saturate(dot(normal, view));
                     float sheen = grazing * grazing;
                     const float3 skyTint = float3(0.54, 0.65, 0.77);
@@ -114,13 +88,6 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                 return scene;
             }
 
-            half4 DropsFragment(Varyings input) : SV_Target
-            {
-                float3 drop = Drop(input.colorUv);
-                half4 scene = tex2D(_MainTex, saturate(input.colorUv + drop.xy));
-                scene.rgb = scene.rgb * (1.0 - 0.13 * drop.z) + float3(0.19, 0.23, 0.27) * drop.z;
-                return scene;
-            }
         ENDCG
 
         Pass
@@ -134,10 +101,72 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
 
         Pass
         {
+            Blend SrcAlpha OneMinusSrcAlpha
+            ColorMask RGB
             CGPROGRAM
             #pragma target 3.5
-            #pragma vertex WeatherVertex
+            #pragma vertex DropsVertex
             #pragma fragment DropsFragment
+
+            sampler2D _TSWeatherDropsCopy;
+            float _WeatherDropInvAspect;
+
+            struct DropInput
+            {
+                float4 position : POSITION;
+                float4 shape : TEXCOORD0; // Local coordinates, screen radius, opacity.
+            };
+
+            struct DropVaryings
+            {
+                float4 position : SV_POSITION;
+                float4 shape : TEXCOORD0;
+                float2 sceneUv : TEXCOORD1;
+            };
+
+            DropVaryings DropsVertex(DropInput vertex)
+            {
+                DropVaryings result;
+                float2 clipPosition = vertex.position.xy;
+                clipPosition.y *= _ProjectionParams.x;
+                result.position = float4(clipPosition, 0.0, 1.0);
+                result.shape = vertex.shape;
+                result.sceneUv = clipPosition * 0.5 + 0.5;
+                #if UNITY_UV_STARTS_AT_TOP
+                result.sceneUv.y = 1.0 - result.sceneUv.y;
+                #endif
+                return result;
+            }
+
+            half4 DropsFragment(DropVaryings input) : SV_Target
+            {
+                float2 p = input.shape.xy;
+                p.x *= 1.08 + 0.21 * p.y;
+                float domeSquared = 1.0 - dot(p, p);
+                clip(domeSquared);
+                float height = sqrt(saturate(domeSquared));
+                float3 normal = float3(p, height);
+
+                // The water dome acts as a lens. A single offset sample magnifies the background.
+                float2 bend = -normal.xy * input.shape.z * (0.52 * height);
+                bend.x *= _WeatherDropInvAspect;
+                bend.y *= _ProjectionParams.x;
+                #if UNITY_UV_STARTS_AT_TOP
+                bend.y = -bend.y;
+                #endif
+                half3 background = tex2D(_TSWeatherDropsCopy, saturate(input.sceneUv + bend)).rgb;
+
+                half facing = 1.0 - height;
+                half rim = facing * facing;
+                half glint = saturate(dot(normal, float3(-0.33, 0.45, 0.83)));
+                glint *= glint; glint *= glint; glint *= glint; glint *= glint;
+                half upperRim = rim * saturate(0.24 + normal.y * 0.76);
+                half lowerRim = rim * saturate(-normal.y);
+                half3 tint = half3(0.68, 0.79, 0.91);
+                half3 color = background * (0.96 - 0.24 * lowerRim) + tint * (0.10 * upperRim + 0.46 * glint);
+                float edge = saturate(domeSquared / max(fwidth(domeSquared), 0.04));
+                return half4(color, edge * input.shape.w);
+            }
             ENDCG
         }
     }
