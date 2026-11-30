@@ -13,7 +13,6 @@ namespace TSDynamicWeatherEffects
         private readonly Drop[] _drops = new Drop[Capacity];
         private readonly Vector3[] _vertices = new Vector3[Capacity * 4];
         private readonly Vector4[] _shape = new Vector4[Capacity * 4];
-        private readonly int[] _triangles = new int[Capacity * 6];
         private int _count;
         private int _meshCount;
         private float _untilSpawn = 0.4f;
@@ -32,17 +31,23 @@ namespace TSDynamicWeatherEffects
             Mesh = new Mesh { name = "TaleSpire screen droplets", hideFlags = HideFlags.DontSave };
             Mesh.MarkDynamic();
             Mesh.bounds = new Bounds(Vector3.zero, new Vector3(2f, 2f, 1f));
+            var triangles = new int[Capacity * 6];
             for (int i = 0; i < Capacity; i++)
             {
                 int v = 4 * i;
                 int t = 6 * i;
-                _triangles[t] = v;
-                _triangles[t + 1] = v + 2;
-                _triangles[t + 2] = v + 1;
-                _triangles[t + 3] = v + 1;
-                _triangles[t + 4] = v + 2;
-                _triangles[t + 5] = v + 3;
+                triangles[t] = v;
+                triangles[t + 1] = v + 2;
+                triangles[t + 2] = v + 1;
+                triangles[t + 3] = v + 1;
+                triangles[t + 4] = v + 2;
+                triangles[t + 5] = v + 3;
             }
+            Mesh.SetVertices(_vertices, 0, _vertices.Length, MeshUpdateFlags.DontRecalculateBounds);
+            Mesh.SetUVs(0, _shape, 0, _shape.Length, MeshUpdateFlags.DontRecalculateBounds);
+            Mesh.SetTriangles(triangles, 0, false);
+            _meshCount = Capacity;
+            SetVisibleCount(0);
         }
 
         public bool Update(float seconds, float rain, float aspect)
@@ -83,16 +88,26 @@ namespace TSDynamicWeatherEffects
                 if (_count < Capacity) _drops[_count++] = NewDrop();
                 _untilSpawn = Range(1.35f, 2.35f);
             }
-            if (visible == 0) return false;
-
-            Mesh.SetVertices(_vertices, 0, visible * 4, MeshUpdateFlags.DontRecalculateBounds);
-            Mesh.SetUVs(0, _shape, 0, visible * 4, MeshUpdateFlags.DontRecalculateBounds);
-            if (_meshCount != visible)
+            if (visible > 0)
             {
-                Mesh.SetTriangles(_triangles, 0, visible * 6, 0, false);
-                _meshCount = visible;
+                // Keep buffer sizes fixed so existing indices remain valid while updating channels.
+                Mesh.SetVertices(_vertices, 0, _vertices.Length, MeshUpdateFlags.DontRecalculateBounds);
+                Mesh.SetUVs(0, _shape, 0, _shape.Length, MeshUpdateFlags.DontRecalculateBounds);
             }
-            return true;
+            SetVisibleCount(visible);
+            return visible > 0;
+        }
+
+        private void SetVisibleCount(int count)
+        {
+            if (_meshCount == count) return;
+            var subMesh = new SubMeshDescriptor(0, count * 6)
+            {
+                bounds = Mesh.bounds,
+                vertexCount = count * 4
+            };
+            Mesh.SetSubMesh(0, subMesh, MeshUpdateFlags.DontRecalculateBounds);
+            _meshCount = count;
         }
 
         private Drop NewDrop() => new Drop
@@ -129,6 +144,7 @@ namespace TSDynamicWeatherEffects
         {
             _count = 0;
             _untilSpawn = 0.4f;
+            SetVisibleCount(0);
         }
 
         public void Dispose() => Object.Destroy(Mesh);
