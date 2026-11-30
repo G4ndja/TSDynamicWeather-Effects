@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace TSDynamicWeatherEffects
 {
-    [BepInPlugin("com.g4ndja.talespire.dynamicweather", "TSDynamicWeatherEffects", "0.4.5")]
+    [BepInPlugin("com.g4ndja.talespire.dynamicweather", "TSDynamicWeatherEffects", "0.4.6")]
     [DefaultExecutionOrder(-1000)]
     public sealed class WeatherPlugin : BaseUnityPlugin
     {
@@ -26,6 +26,8 @@ namespace TSDynamicWeatherEffects
         private bool _indoors;
         private bool _audioFailed;
         private bool _surfaceFailed;
+        private bool _drawWetSurfaces = true;
+        private bool _drawDrops = true;
         private Guid _board;
         private bool _failed;
         private bool _menuOpen;
@@ -158,7 +160,8 @@ namespace TSDynamicWeatherEffects
             try
             {
                 if (_rainSurface == null) _rainSurface = new RainSurface();
-                _rainSurface.Update(camera, focus, _puddleSampler, rain, frame.Puddles, _indoors);
+                _rainSurface.Update(camera, focus, _puddleSampler, rain, frame.Puddles, _indoors,
+                    _drawWetSurfaces, _drawDrops);
             }
             catch (Exception error)
             {
@@ -186,6 +189,12 @@ namespace TSDynamicWeatherEffects
             GUILayout.Label("Интенсивность");
             int intensity = GUILayout.Toolbar((int)_intensity.Value, IntensityLabels);
             if (intensity != (int)_intensity.Value) _intensity.Value = (Intensity)intensity;
+            if (weather == (int)WeatherKind.Rain)
+            {
+                GUILayout.Space(5f);
+                _drawWetSurfaces = GUILayout.Toggle(_drawWetSurfaces, "Лужи и намокание");
+                _drawDrops = GUILayout.Toggle(_drawDrops, "Капли на экране");
+            }
             if (_failed) GUILayout.Label("Не удалось включить эффект. Подробности в логе BepInEx.");
             GUILayout.Space(6f);
             if (GUILayout.Button("Закрыть")) SetMenuOpen(false);

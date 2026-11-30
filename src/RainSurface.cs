@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
 
@@ -9,7 +10,7 @@ namespace TSDynamicWeatherEffects
     internal sealed class RainSurface : IDisposable
     {
         private const CameraEvent SurfaceEvent = CameraEvent.BeforeForwardAlpha;
-        private const CameraEvent DropsEvent = CameraEvent.AfterForwardAlpha;
+        private const CameraEvent DropsEvent = CameraEvent.AfterImageEffects;
         private static readonly int DropsCopy = Shader.PropertyToID("_TSWeatherDropsCopy");
         private static readonly int Region = Shader.PropertyToID("_WeatherRegion");
         private static readonly int Wetness = Shader.PropertyToID("_WeatherWetness");
@@ -26,11 +27,11 @@ namespace TSDynamicWeatherEffects
         private readonly Material _material;
         private readonly Texture2D _noise;
         private Camera _camera;
-        private bool _hdr;
         private bool _surfaceAttached;
         private bool _dropsAttached;
         private float _wetness, _puddles, _openSky;
         private int _dropWidth, _dropHeight;
+        private GraphicsFormat _dropFormat;
 
         public RainSurface()
         {
@@ -87,27 +88,26 @@ namespace TSDynamicWeatherEffects
         }
 
         public void Update(Camera camera, Vector3 focus, Func<float, float, Vector2> sampleSurface,
-            float rainStrength, float puddles, bool sheltered)
+            float rainStrength, float puddles, bool sheltered, bool drawWetSurfaces = true, bool drawDrops = true)
         {
             _wetness = rainStrength;
             _puddles = puddles;
             if (_camera == null) _openSky = sheltered ? 0f : 1f;
             _openSky = Mathf.MoveTowards(_openSky, sheltered ? 0f : 1f, Time.unscaledDeltaTime * 2.2f);
-            if (_camera != camera || _hdr != camera.allowHDR)
+            if (_camera != camera)
             {
                 Detach();
                 _camera = camera;
-                _hdr = camera.allowHDR;
                 RecordSurfacePass();
                 _dropWidth = _dropHeight = 0;
             }
             bool hasDepth = camera.actualRenderingPath == RenderingPath.DeferredShading ||
                 (camera.depthTextureMode & DepthTextureMode.Depth) != 0;
-            bool needsSurface = hasDepth && _coverage.Texture != null && (rainStrength > 0f || puddles > 0f);
+            bool needsSurface = drawWetSurfaces && hasDepth && _coverage.Texture != null && (rainStrength > 0f || puddles > 0f);
             if (needsSurface) _coverage.Update(focus, sampleSurface);
             SetPass(SurfaceEvent, _surfaces, needsSurface, ref _surfaceAttached);
             bool visibleDrops = _screenDrops.Update(Time.unscaledDeltaTime,
-                rainStrength * _openSky, Mathf.Max(0.01f, camera.aspect));
+                drawDrops ? rainStrength * _openSky : 0f, Mathf.Max(0.01f, camera.aspect));
             if (visibleDrops) PrepareDropsPass(camera);
             SetPass(DropsEvent, _droplets, visibleDrops, ref _dropsAttached);
         }
@@ -121,14 +121,17 @@ namespace TSDynamicWeatherEffects
 
         private void PrepareDropsPass(Camera camera)
         {
-            int width = Mathf.Max(1, camera.scaledPixelWidth / 2);
-            int height = Mathf.Max(1, camera.scaledPixelHeight / 2);
-            if (_dropWidth == width && _dropHeight == height) return;
+            int width = Mathf.Max(1, camera.scaledPixelWidth);
+            int height = Mathf.Max(1, camera.scaledPixelHeight);
+            var target = camera.targetTexture;
+            var format = target != null ? target.graphicsFormat : SystemInfo.GetGraphicsFormat(DefaultFormat.LDR);
+            if (_dropWidth == width && _dropHeight == height && _dropFormat == format) return;
             _dropWidth = width;
             _dropHeight = height;
+            _dropFormat = format;
             _droplets.Clear();
-            _droplets.GetTemporaryRT(DropsCopy, width, height, 0, FilterMode.Bilinear,
-                _hdr ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default);
+            // Sample the full-size, post-processed scene. Only the droplet mesh writes back to the camera.
+            _droplets.GetTemporaryRT(DropsCopy, width, height, 0, FilterMode.Bilinear, format);
             _droplets.Blit(BuiltinRenderTextureType.CameraTarget, DropsCopy);
             _droplets.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
             _droplets.DrawMesh(_screenDrops.Mesh, Matrix4x4.identity, _material, 0, 1);
