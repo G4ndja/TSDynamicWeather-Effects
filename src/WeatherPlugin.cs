@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace TSDynamicWeatherEffects
 {
-    [BepInPlugin("com.g4ndja.talespire.dynamicweather", "TSDynamicWeatherEffects", "0.1.0")]
+    [BepInPlugin("com.g4ndja.talespire.dynamicweather", "TSDynamicWeatherEffects", "0.2.0")]
     public sealed class WeatherPlugin : BaseUnityPlugin
     {
         private static readonly string[] WeatherLabels = { "Выкл.", "Дождь", "Снег" };
@@ -14,6 +14,8 @@ namespace TSDynamicWeatherEffects
         private ConfigEntry<WeatherKind> _weather;
         private ConfigEntry<Intensity> _intensity;
         private WeatherEmitter _emitter;
+        private TaleSpireShelter _shelter;
+        private readonly RainLighting _lighting = new RainLighting();
         private Guid _board;
         private bool _failed;
         private Rect _window = new Rect(32f, 80f, 320f, 160f);
@@ -35,7 +37,7 @@ namespace TSDynamicWeatherEffects
 
             Camera camera = null;
             Guid board = Guid.Empty;
-            if (BoardSessionManager.HasInstance && BoardSessionManager.InBoard &&
+            if (BoardSessionManager.HasInstance && BoardSessionManager.InBoard && BoardSessionManager.BoardPresentation != null &&
                 BoardSessionManager.CurrentBoardInfo.IsValid && CameraController.HasInstance)
             {
                 camera = CameraController.GetCamera();
@@ -43,14 +45,14 @@ namespace TSDynamicWeatherEffects
             }
             if (board != _board)
             {
-                _emitter?.Stop();
+                StopWeather();
                 _failed = false;
                 _board = board;
             }
             if (board == Guid.Empty) { useGUILayout = false; return; }
             if (_weather.Value == WeatherKind.Off)
             {
-                _emitter?.Stop();
+                StopWeather();
                 _failed = false;
                 if (!useGUILayout) _board = Guid.Empty;
                 return;
@@ -58,11 +60,17 @@ namespace TSDynamicWeatherEffects
             if (_failed) return;
             try
             {
-                if (_emitter == null) _emitter = new WeatherEmitter(transform);
-                _emitter.Show(camera, CameraController.CameraPlaneHeight, _weather.Value, _intensity.Value);
+                if (_shelter == null) _shelter = new TaleSpireShelter();
+                if (!_shelter.BeginFrame()) { StopWeather(); return; }
+                if (_emitter == null) _emitter = new WeatherEmitter(transform, _shelter);
+                _emitter.Show(camera, CameraController.CameraPlaneHeight, _weather.Value, _intensity.Value,
+                    TaleSpireShelter.ReadSlice());
+                if (_weather.Value == WeatherKind.Rain) _lighting.Apply(_intensity.Value);
+                else _lighting.Restore();
             }
             catch (Exception error)
             {
+                _lighting.Restore();
                 _emitter?.Dispose();
                 _emitter = null;
                 _failed = true;
@@ -93,9 +101,15 @@ namespace TSDynamicWeatherEffects
             GUI.DragWindow(new Rect(0f, 0f, _window.width, 22f));
         }
 
+        private void StopWeather()
+        {
+            _lighting.Restore();
+            _emitter?.Stop();
+        }
+
         private void OnDisable()
         {
-            _emitter?.Stop();
+            StopWeather();
             _board = Guid.Empty;
             useGUILayout = false;
             _failed = false;

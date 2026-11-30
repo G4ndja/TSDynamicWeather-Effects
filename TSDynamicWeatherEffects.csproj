@@ -4,7 +4,7 @@
     <LangVersion>9.0</LangVersion>
     <AssemblyName>TSDynamicWeatherEffects</AssemblyName>
     <RootNamespace>TSDynamicWeatherEffects</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <DebugType>none</DebugType>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <TaleSpireManagedDir Condition="'$(TaleSpireManagedDir)' == ''">$(MSBuildProgramFiles32)\Steam\steamapps\common\TaleSpire\TaleSpire_Data\Managed</TaleSpireManagedDir>
@@ -15,5 +15,7 @@
     <Reference Include="BepInEx" HintPath="$(GaleProfileDir)/BepInEx/core/BepInEx.dll" Private="false" />
     <GameReference Include="Bouncyrock.TaleSpire.Runtime;Bouncyrock.TaleSpire.CommonTypes;Bouncyrock.TaleSpire.Homeless.Runtime;Bouncyrock.TaleSpire.BounceTools.Runtime;Bouncyrock.BouncePackage.Runtime;Bouncyrock.TaleSpire.3rdParty.Runtime;BounceCore;UnityEngine;UnityEngine.CoreModule;UnityEngine.ParticleSystemModule;UnityEngine.IMGUIModule;UnityEngine.InputLegacyModule" />
     <Reference Include="@(GameReference)" HintPath="$(TaleSpireManagedDir)/%(Identity).dll" Private="false" />
+    <Reference Include="Bouncyrock.BouncePhysics.Runtime" HintPath="$(TaleSpireManagedDir)/Bouncyrock.BouncePhysics.Runtime.dll" Private="false" />
+    <Reference Include="Unity.Mathematics" HintPath="$(TaleSpireManagedDir)/Unity.Mathematics.dll" Private="false" />
   </ItemGroup>
 </Project>

@@ -15,13 +15,16 @@ namespace TSDynamicWeatherEffects
         private readonly ParticleSystemRenderer _renderer;
         private readonly Material _material;
         private readonly Texture2D _texture;
+        private readonly PrecipitationMask _mask;
+        private ParticleSystem.Particle[] _visibleParticles;
         private WeatherKind _kind;
         private Intensity _level;
         private Camera _camera;
         private Vector3 _box;
 
-        public WeatherEmitter(Transform parent)
+        public WeatherEmitter(Transform parent, IRoofSampler roofs)
         {
+            _mask = new PrecipitationMask(roofs);
             _host = new GameObject("TSDynamicWeatherEffects.Precipitation");
             _host.hideFlags = HideFlags.DontSave;
             _host.SetActive(false);
@@ -64,6 +67,7 @@ namespace TSDynamicWeatherEffects
                 _renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
                 _renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
                 _renderer.sortMode = ParticleSystemSortMode.None;
+                _renderer.minParticleSize = 0f;
             }
             catch
             {
@@ -111,11 +115,12 @@ namespace TSDynamicWeatherEffects
             if (_kind == WeatherKind.Off) return;
             _particles.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
             _host.SetActive(false);
+            _mask.Clear();
             _camera = null;
             _kind = WeatherKind.Off;
         }
 
-        public void Show(Camera camera, float boardHeight, WeatherKind kind, Intensity level)
+        public void Show(Camera camera, float boardHeight, WeatherKind kind, Intensity level, in BoardSlice slice)
         {
             if (kind == WeatherKind.Off || camera == null || !camera.isActiveAndEnabled || camera.cullingMask == 0)
             {
@@ -127,6 +132,7 @@ namespace TSDynamicWeatherEffects
             float focus = Mathf.Abs(forward.y) > 0.05f ? (boardHeight - view.position.y) / forward.y : 0f;
             float near = camera.nearClipPlane;
             float depth = Mathf.Clamp(focus > 0f ? focus * 0.60f : 6f, near + 0.75f, Mathf.Max(20f, near + 0.75f));
+            depth = slice.ExtendEmissionDepth(view.position, forward, depth, camera.farClipPlane);
             float halfHeight = camera.orthographic ? camera.orthographicSize :
                 depth * Mathf.Tan(0.5f * camera.fieldOfView * Mathf.Deg2Rad);
             float height = Mathf.Max(1f, halfHeight * 2f);
@@ -164,6 +170,22 @@ namespace TSDynamicWeatherEffects
                 _host.SetActive(true);
                 _particles.Play(false);
             }
+            CullParticles(slice);
+        }
+
+        private void CullParticles(in BoardSlice slice)
+        {
+            _mask.BeginFrame();
+            int count = _particles.GetParticles(_visibleParticles);
+            int kept = 0;
+            for (int i = 0; i < count; i++)
+            {
+                Vector3 position = _visibleParticles[i].position;
+                if (slice.Hides(position) || _mask.IsSheltered(position)) continue;
+                if (i != kept) _visibleParticles[kept] = _visibleParticles[i];
+                kept++;
+            }
+            if (kept != count) _particles.SetParticles(_visibleParticles, kept);
         }
 
         private void Configure(WeatherKind kind, Intensity level)
@@ -173,16 +195,18 @@ namespace TSDynamicWeatherEffects
             int cap;
             switch (level)
             {
-                case Intensity.Light: rate = rain ? 90 : 20; cap = rain ? 160 : 110; break;
-                case Intensity.Heavy: rate = rain ? 400 : 108; cap = rain ? 680 : 550; break;
-                default: rate = rain ? 210 : 57; cap = rain ? 360 : 300; break;
+                case Intensity.Light: rate = rain ? 180 : 40; cap = rain ? 320 : 220; break;
+                case Intensity.Heavy: rate = rain ? 800 : 216; cap = rain ? 1360 : 1100; break;
+                default: rate = rain ? 420 : 114; cap = rain ? 720 : 600; break;
             }
+            if (_visibleParticles == null || _visibleParticles.Length < cap)
+                _visibleParticles = new ParticleSystem.Particle[cap];
             var main = _particles.main;
             main.maxParticles = cap;
             main.startLifetime = rain ? new ParticleSystem.MinMaxCurve(1.10f, 1.65f) :
                 new ParticleSystem.MinMaxCurve(3.20f, 5f);
-            main.startSize = rain ? new ParticleSystem.MinMaxCurve(0.022f, 0.038f) :
-                new ParticleSystem.MinMaxCurve(0.045f, 0.095f);
+            main.startSize = rain ? new ParticleSystem.MinMaxCurve(0.011f, 0.019f) :
+                new ParticleSystem.MinMaxCurve(0.0225f, 0.0475f);
             main.startColor = rain ? new Color(0.72f, 0.85f, 1f, 0.68f) : new Color(0.94f, 0.97f, 1f, 0.92f);
             var velocity = _particles.velocityOverLifetime;
             velocity.x = rain ? new ParticleSystem.MinMaxCurve(-1.9f, -1.5f) : new ParticleSystem.MinMaxCurve(-0.55f, 0.22f);
@@ -194,7 +218,7 @@ namespace TSDynamicWeatherEffects
 
             _renderer.renderMode = rain ? ParticleSystemRenderMode.Stretch : ParticleSystemRenderMode.Billboard;
             _renderer.lengthScale = rain ? 3f : 1f;
-            _renderer.velocityScale = rain ? 0.012f : 0f;
+            _renderer.velocityScale = rain ? 0.006f : 0f;
         }
 
         public void Dispose()
