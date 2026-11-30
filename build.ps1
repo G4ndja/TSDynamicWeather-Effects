@@ -1,9 +1,46 @@
 param(
     [string]$TaleSpireManagedDir,
-    [string]$GaleProfileDir
+    [string]$GaleProfileDir,
+    [switch]$RebuildShader,
+    [string]$UnityExe = 'C:\Program Files\Unity\Hub\Editor\2021.3.28f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+$shaderDir = Join-Path $root 'shader'
+$bundle = Join-Path $shaderDir 'tsweather.bundle'
+if ($RebuildShader -or !(Test-Path -LiteralPath $bundle)) {
+    $tempRoot = (Resolve-Path ([IO.Path]::GetTempPath())).Path
+    $project = Join-Path $tempRoot ('TSDynamicWeatherShader-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path "$project/Assets/Editor", "$project/Packages", "$project/ProjectSettings" -Force | Out-Null
+    try {
+        Copy-Item -LiteralPath (Join-Path $shaderDir 'WeatherSurface.shader') -Destination "$project/Assets"
+        Copy-Item -LiteralPath (Join-Path $shaderDir 'BuildWeatherShader.cs') -Destination "$project/Assets/Editor"
+        Set-Content -LiteralPath "$project/Packages/manifest.json" -Value '{"dependencies":{"com.unity.modules.assetbundle":"1.0.0"}}'
+        Set-Content -LiteralPath "$project/ProjectSettings/ProjectVersion.txt" -Value 'm_EditorVersion: 2021.3.28f1'
+        $log = Join-Path $project 'unity.log'
+        $argsText = '-batchmode -force-d3d11 -quit -projectPath "' + $project +
+            '" -executeMethod BuildWeatherShader.Build -logFile "' + $log + '"'
+        $unity = Start-Process -FilePath $UnityExe -ArgumentList $argsText -PassThru -WindowStyle Hidden
+        if (!$unity.WaitForExit(150000)) {
+            $unity.Kill()
+            $unity.WaitForExit()
+            throw 'Unity weather shader build timed out.'
+        }
+        $built = Join-Path $project 'Build/tsweather.bundle'
+        if ($unity.ExitCode -ne 0 -or !(Test-Path -LiteralPath $built)) {
+            Get-Content -LiteralPath $log -Tail 60
+            throw 'Unity weather shader build failed.'
+        }
+        Copy-Item -LiteralPath $built -Destination $bundle -Force
+    }
+    finally {
+        $resolved = (Resolve-Path -LiteralPath $project).Path
+        if ([IO.Path]::GetDirectoryName($resolved) -eq $tempRoot.TrimEnd('\') -and
+            [IO.Path]::GetFileName($resolved).StartsWith('TSDynamicWeatherShader-')) {
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
+    }
+}
 $properties = @()
 if ($TaleSpireManagedDir) { $properties += "-p:TaleSpireManagedDir=$TaleSpireManagedDir" }
 if ($GaleProfileDir) { $properties += "-p:GaleProfileDir=$GaleProfileDir" }

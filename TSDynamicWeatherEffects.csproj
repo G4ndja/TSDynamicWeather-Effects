@@ -4,7 +4,7 @@
     <LangVersion>9.0</LangVersion>
     <AssemblyName>TSDynamicWeatherEffects</AssemblyName>
     <RootNamespace>TSDynamicWeatherEffects</RootNamespace>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <DebugType>none</DebugType>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <TaleSpireManagedDir Condition="'$(TaleSpireManagedDir)' == ''">$(MSBuildProgramFiles32)\Steam\steamapps\common\TaleSpire\TaleSpire_Data\Managed</TaleSpireManagedDir>
@@ -17,5 +17,8 @@
     <Reference Include="@(GameReference)" HintPath="$(TaleSpireManagedDir)/%(Identity).dll" Private="false" />
     <Reference Include="Bouncyrock.BouncePhysics.Runtime" HintPath="$(TaleSpireManagedDir)/Bouncyrock.BouncePhysics.Runtime.dll" Private="false" />
     <Reference Include="Unity.Mathematics" HintPath="$(TaleSpireManagedDir)/Unity.Mathematics.dll" Private="false" />
+    <WeatherReference Include="Bouncyrock.TaleSpire.AssetManagement;Bouncyrock.BouncePackage.TaleSpire.Runtime;Unity.Collections;UnityEngine.AudioModule;UnityEngine.AssetBundleModule" />
+    <Reference Include="@(WeatherReference)" HintPath="$(TaleSpireManagedDir)/%(Identity).dll" Private="false" />
+    <EmbeddedResource Include="shader/tsweather.bundle" LogicalName="TSDynamicWeather.Shader" />
   </ItemGroup>
 </Project>

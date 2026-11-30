@@ -10,6 +10,7 @@ namespace TSDynamicWeatherEffects
         // Include tiles hidden by the board cut, since they still provide cover.
         private readonly CollisionFilter _geometry = BouncePhysicsLayers.GetQueryFilterByLayerNames(
             "Tile", "Props", "TileHidden", "PropsHidden");
+        private readonly CollisionFilter _tiles = BouncePhysicsLayers.GetQueryFilterByLayerNames("Tile", "TileHidden");
         private PhysicsEngine _engine;
         private Aabb _bounds;
 
@@ -42,6 +43,22 @@ namespace TSDynamicWeatherEffects
                 Shader.GetGlobalVector(GlobalShaderData.ID_HideCubeBoundsSize));
             bool cutting = CameraController.TryGetCutVolume(out CutVolume volume, out Bounds cut) && volume.Active;
             return new BoardSlice(hide, cutting ? cut : default);
+        }
+
+        public float SamplePuddleSurface(float x, float z)
+        {
+            if (_bounds.Max.y < _bounds.Min.y || x < _bounds.Min.x || x > _bounds.Max.x ||
+                z < _bounds.Min.z || z > _bounds.Max.z)
+                return float.NegativeInfinity;
+            var sky = new float3(x, _bounds.Max.y + 1f, z);
+            var down = new float3(0f, -1f, 0f);
+            if (!_engine.Raycast(sky, down, out HitInfo first, sky.y - _bounds.Min.y + 1f, _geometry))
+                return float.NegativeInfinity;
+            if (first.normal.y < 0.68f ||
+                !_engine.Raycast(sky, down, out HitInfo tile, first.distance + 0.20f, _tiles) ||
+                tile.point.y < first.point.y - 0.18f)
+                return float.NegativeInfinity;
+            return tile.point.y;
         }
     }
 }

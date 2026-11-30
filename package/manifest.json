@@ -1,7 +1,7 @@
 {
   "name": "TSDynamicWeatherEffects",
-  "version_number": "0.2.0",
+  "version_number": "0.3.0",
   "website_url": "https://github.com/G4ndja/TSDynamicWeather-Effects",
-  "description": "Дождь и снег для TaleSpire с учётом крыш и среза доски. Три уровня интенсивности, приглушение света при дожде.",
+  "description": "Дождь и снег для TaleSpire. Звук дождя, процедурные лужи, намокание поверхностей и капли на экране.",
   "dependencies": ["bbepisTaleSpire-BepInExPack-5.4.22"]
 }
