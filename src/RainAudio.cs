@@ -1,4 +1,3 @@
-using System;
 using Bounce.TaleSpire.AssetManagement;
 using TaleSpire.ContentManagement;
 using Unity.Collections;
@@ -13,29 +12,32 @@ namespace TSDynamicWeatherEffects
             public bool Found;
             public InternedContentAddress Id;
             public ContentAddress.Packed ClipAddress;
+            public AudioSource Source;
+            public ContentManager.FetchKey Fetch;
         }
 
-        private readonly AudioSource _source;
+        private readonly GameObject _owner;
         private readonly Track[] _tracks = new Track[3];
-        private Track _playing;
-        private ContentManager.FetchKey _fetch;
         private float _retry;
 
-        public RainAudio(GameObject owner)
+        public RainAudio(GameObject owner) => _owner = owner;
+
+        private AudioSource CreateSource()
         {
-            _source = owner.AddComponent<AudioSource>();
-            _source.playOnAwake = false;
-            _source.loop = true;
-            _source.spatialBlend = 0f;
-            _source.volume = 0f;
+            var source = _owner.AddComponent<AudioSource>();
+            source.playOnAwake = false;
+            source.loop = true;
+            source.spatialBlend = 0f;
+            source.volume = 0f;
             if (AtmosphereManager.HasInstance)
             {
                 var channels = AtmosphereManager.Instance.GetComponents<AudioSource>();
-                if (channels.Length > 0) _source.outputAudioMixerGroup = channels[0].outputAudioMixerGroup;
+                if (channels.Length > 0) source.outputAudioMixerGroup = channels[0].outputAudioMixerGroup;
             }
+            return source;
         }
 
-        public void Update(Intensity intensity, bool sheltered)
+        public void Update(Vector3 mix, int nextTier, bool sheltered)
         {
             if (!AssetDb.HasInstance || !AtmosphereManager.HasInstance) { Stop(); return; }
             if (!_tracks[1].Found && Time.unscaledTime >= _retry)
@@ -43,10 +45,6 @@ namespace TSDynamicWeatherEffects
                 _retry = Time.unscaledTime + 4f;
                 FindTracks();
             }
-            Track requested = _tracks[(int)intensity];
-            if (!requested.Found) requested = _tracks[1];
-            if (!requested.Found) return;
-
             var atmosphere = AtmosphereManager.GetCurrentReferenceData();
             if (atmosphere == null) return;
             foreach (var track in _tracks)
@@ -58,32 +56,53 @@ namespace TSDynamicWeatherEffects
                 }
             }
 
-            if (!_playing.Found || !_playing.Id.Equals(requested.Id))
+            Vector3 volumes = new Vector3(mix.x * 0.45f, mix.y * 0.72f, mix.z);
+            for (int i = 0; i < _tracks.Length; i++)
             {
-                Stop();
-                _playing = requested;
-                var address = requested.ClipAddress;
-                _fetch = ContentManager.FetchAudioClip(ref address);
+                if (i == 1 || _tracks[i].Found) continue;
+                volumes.y += volumes[i];
+                volumes[i] = 0f;
+                if (nextTier == i) nextTier = 1;
             }
-            if (_fetch.IsCreated)
+            float volumeScale = Mathf.Clamp01(atmosphere.AmbientVolume) * (sheltered ? 0.32f : 1f);
+            for (int i = 0; i < _tracks.Length; i++)
             {
-                var state = ContentManager.TryGetAudioClip(_fetch, out _, out _, out var clip, out _);
+                if (_tracks[i].Found)
+                    UpdateTrack(ref _tracks[i], volumes[i] * volumeScale, i == nextTier || volumes[i] > 0f);
+            }
+        }
+
+        private void UpdateTrack(ref Track track, float volume, bool needed)
+        {
+            if (!needed)
+            {
+                StopTrack(ref track);
+                return;
+            }
+            if (track.Source == null) track.Source = CreateSource();
+            if (track.Source.clip == null && !track.Fetch.IsCreated)
+            {
+                var address = track.ClipAddress;
+                track.Fetch = ContentManager.FetchAudioClip(ref address);
+            }
+            if (track.Fetch.IsCreated)
+            {
+                var state = ContentManager.TryGetAudioClip(track.Fetch, out _, out _, out var clip, out _);
                 if (state == FetchState.Succeeded)
                 {
-                    _fetch = default;
-                    _source.clip = clip;
-                    _source.Play();
+                    track.Fetch = default;
+                    track.Source.clip = clip;
+                    track.Source.Play();
                 }
                 else if (state == FetchState.Invalid || state == FetchState.Failed)
                 {
-                    _fetch = default;
+                    track.Fetch = default;
+                    track.Found = false;
                     Debug.LogWarning("TSDynamicWeatherEffects: the game could not load the rain audio.");
                 }
             }
 
-            float volume = intensity == Intensity.Light ? 0.45f : intensity == Intensity.Heavy ? 1f : 0.72f;
-            float target = Mathf.Clamp01(atmosphere.AmbientVolume) * volume * (sheltered ? 0.32f : 1f);
-            _source.volume = Mathf.MoveTowards(_source.volume, target, Time.unscaledDeltaTime);
+            track.Source.volume = Mathf.MoveTowards(track.Source.volume, volume, Time.unscaledDeltaTime);
         }
 
         private void FindTracks()
@@ -96,11 +115,10 @@ namespace TSDynamicWeatherEffects
                 ref var musicData = ref catalog.Values[i].Value;
                 if (musicData.Kind != MusicDataV0.MusicKind.Ambient) continue;
                 int tier = GetRainTier(musicData.Name.GetString());
-                if (tier < 0) continue;
-                _tracks[tier] = new Track
-                {
-                    Found = true, Id = catalog.Keys[i], ClipAddress = musicData.Address
-                };
+                if (tier < 0 || _tracks[tier].Found) continue;
+                _tracks[tier].Found = true;
+                _tracks[tier].Id = catalog.Keys[i];
+                _tracks[tier].ClipAddress = musicData.Address;
             }
         }
 
@@ -120,13 +138,17 @@ namespace TSDynamicWeatherEffects
 
         public void Stop()
         {
-            if (!_playing.Found) return;
-            if (_fetch.IsCreated) ContentManager.AbandonFetch(ref _fetch);
-            _fetch = default;
-            _source.Stop();
-            _source.clip = null;
-            _source.volume = 0f;
-            _playing = default;
+            for (int i = 0; i < _tracks.Length; i++) StopTrack(ref _tracks[i]);
+        }
+
+        private static void StopTrack(ref Track track)
+        {
+            if (track.Fetch.IsCreated) ContentManager.AbandonFetch(ref track.Fetch);
+            track.Fetch = default;
+            if (track.Source == null || track.Source.clip == null) return;
+            track.Source.Stop();
+            track.Source.clip = null;
+            track.Source.volume = 0f;
         }
     }
 }

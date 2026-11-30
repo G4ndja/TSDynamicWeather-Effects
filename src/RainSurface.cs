@@ -12,6 +12,7 @@ namespace TSDynamicWeatherEffects
         private static readonly int SceneCopy = Shader.PropertyToID("_TSWeatherSceneCopy");
         private static readonly int Region = Shader.PropertyToID("_WeatherRegion");
         private static readonly int Params = Shader.PropertyToID("_WeatherParams");
+        private static readonly int Puddles = Shader.PropertyToID("_WeatherPuddles");
         private static readonly int Projection = Shader.PropertyToID("_WeatherInvProjection");
         private static readonly int CameraToWorld = Shader.PropertyToID("_WeatherCameraToWorld");
         private readonly CommandBuffer _commands = new CommandBuffer { name = "TaleSpire rain surfaces and droplets" };
@@ -24,7 +25,7 @@ namespace TSDynamicWeatherEffects
         private bool _requestedDepth;
         private bool _hdr;
         private bool _deferred;
-        private float _wetness, _drops;
+        private float _wetness, _drops, _puddles, _openSky;
 
         public RainSurface()
         {
@@ -80,12 +81,14 @@ namespace TSDynamicWeatherEffects
                 Mathf.Lerp(Mathf.PerlinNoise(x, y - span), Mathf.PerlinNoise(x - span, y - span), blendU), blendV);
         }
 
-        public void Update(Camera camera, Vector3 focus, Func<float, float, float> sampleSurface, Intensity level, bool sheltered)
+        public void Update(Camera camera, Vector3 focus, Func<float, float, float> sampleSurface,
+            float rainStrength, float puddles, bool sheltered)
         {
             _coverage.Update(focus, sampleSurface);
-            float strength = level == Intensity.Light ? 0.45f : level == Intensity.Heavy ? 1f : 0.72f;
-            _wetness = Mathf.MoveTowards(_wetness, strength, Time.unscaledDeltaTime * 0.7f);
-            _drops = Mathf.MoveTowards(_drops, sheltered ? 0f : 0.58f * strength, Time.unscaledDeltaTime * 1.3f);
+            _wetness = rainStrength;
+            _puddles = puddles;
+            _openSky = Mathf.MoveTowards(_openSky, sheltered ? 0f : 1f, Time.unscaledDeltaTime * 2.2f);
+            _drops = 0.58f * rainStrength * _openSky;
             bool deferred = camera.actualRenderingPath == RenderingPath.DeferredShading;
             if (_camera == camera && _hdr == camera.allowHDR && _deferred == deferred) return;
             Detach();
@@ -111,6 +114,7 @@ namespace TSDynamicWeatherEffects
             _material.SetMatrix(CameraToWorld, camera.cameraToWorldMatrix);
             _material.SetVector(Region, _coverage.Texture == null ? Vector4.zero : _coverage.Region);
             _material.SetVector(Params, new Vector4(_wetness, _drops, Time.unscaledTime, camera.aspect));
+            _material.SetFloat(Puddles, _puddles);
         }
 
         private void Detach()
@@ -127,7 +131,7 @@ namespace TSDynamicWeatherEffects
         {
             Detach();
             _coverage.Clear();
-            _wetness = _drops = 0f;
+            _wetness = _drops = _puddles = _openSky = 0f;
         }
 
         public void Dispose()

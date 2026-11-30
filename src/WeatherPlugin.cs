@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace TSDynamicWeatherEffects
 {
-    [BepInPlugin("com.g4ndja.talespire.dynamicweather", "TSDynamicWeatherEffects", "0.3.0")]
+    [BepInPlugin("com.g4ndja.talespire.dynamicweather", "TSDynamicWeatherEffects", "0.4.0")]
     public sealed class WeatherPlugin : BaseUnityPlugin
     {
         private static readonly string[] WeatherLabels = { "Выкл.", "Дождь", "Снег" };
@@ -13,8 +13,10 @@ namespace TSDynamicWeatherEffects
         private ConfigEntry<KeyboardShortcut> _shortcut;
         private ConfigEntry<WeatherKind> _weather;
         private ConfigEntry<Intensity> _intensity;
-        private WeatherEmitter _emitter;
+        private WeatherEmitter _rainEmitter, _snowEmitter;
         private TaleSpireShelter _shelter;
+        private PrecipitationMask _precipitation;
+        private readonly WeatherTransitions _transitions = new WeatherTransitions();
         private readonly RainLighting _lighting = new RainLighting();
         private Func<float, float, float> _puddleSampler;
         private RainAudio _rainAudio;
@@ -57,7 +59,10 @@ namespace TSDynamicWeatherEffects
                 _board = board;
             }
             if (board == Guid.Empty) { useGUILayout = false; return; }
-            if (_weather.Value == WeatherKind.Off)
+            WeatherKind selected = _weather.Value;
+            Intensity tier = _intensity.Value;
+            WeatherFrame frame = _transitions.Update(selected, tier, Time.unscaledTimeAsDouble);
+            if (selected == WeatherKind.Off && (_failed || !frame.HasEffects))
             {
                 StopWeather();
                 _failed = false;
@@ -71,44 +76,56 @@ namespace TSDynamicWeatherEffects
                 {
                     _shelter = new TaleSpireShelter();
                     _puddleSampler = _shelter.SamplePuddleSurface;
+                    _precipitation = new PrecipitationMask(_shelter);
                 }
                 if (!_shelter.BeginFrame()) { StopWeather(); return; }
-                if (_emitter == null) _emitter = new WeatherEmitter(transform, _shelter);
-                _emitter.Show(camera, CameraController.CameraPlaneHeight, _weather.Value, _intensity.Value,
-                    TaleSpireShelter.ReadSlice());
-                if (_weather.Value == WeatherKind.Rain) UpdateRain(camera);
+                _precipitation.BeginFrame();
+                var slice = TaleSpireShelter.ReadSlice();
+                float height = CameraController.CameraPlaneHeight;
+                float rainRate = frame.RainRate;
+                if (rainRate > 0f && _rainEmitter == null)
+                    _rainEmitter = new WeatherEmitter(transform, WeatherKind.Rain, _precipitation);
+                if (frame.SnowRate > 0f && _snowEmitter == null)
+                    _snowEmitter = new WeatherEmitter(transform, WeatherKind.Snow, _precipitation);
+                _rainEmitter?.Show(camera, height, rainRate, slice);
+                _snowEmitter?.Show(camera, height, frame.SnowRate, slice);
+
+                if (selected == WeatherKind.Rain || rainRate > 0f || frame.Puddles > 0f)
+                    UpdateRain(camera, frame, selected == WeatherKind.Rain ? (int)tier : -1);
                 else StopRain();
             }
             catch (Exception error)
             {
-                StopRain();
-                _emitter?.Dispose();
-                _emitter = null;
+                StopWeather();
+                _rainEmitter?.Dispose();
+                _snowEmitter?.Dispose();
+                _rainEmitter = _snowEmitter = null;
                 _failed = true;
                 Logger.LogError(error);
             }
         }
 
-        private void UpdateRain(Camera camera)
+        private void UpdateRain(Camera camera, in WeatherFrame frame, int targetTier)
         {
-            Intensity level = _intensity.Value;
-            _lighting.Apply(level);
+            float rain = frame.RainStrength;
+            _lighting.Apply(rain);
             Ray view = camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
             float height = CameraController.CameraPlaneHeight;
             float distance = Mathf.Abs(view.direction.y) > 0.05f ? (height - view.origin.y) / view.direction.y : -1f;
             Vector3 focus = view.GetPoint(distance > 0f ? distance : 8f);
-            if (Time.unscaledTime >= _nextCoverCheck)
+            if ((targetTier >= 0 || rain > 0f) && Time.unscaledTime >= _nextCoverCheck)
             {
                 _indoors = _shelter.SampleRoof(focus.x, focus.z) > height + 0.65f;
                 _nextCoverCheck = Time.unscaledTime + 0.18f;
             }
 
-            if (!_audioFailed)
+            if (targetTier < 0 && rain <= 0f) _rainAudio?.Stop();
+            else if (!_audioFailed)
             {
                 try
                 {
                     if (_rainAudio == null) _rainAudio = new RainAudio(gameObject);
-                    _rainAudio.Update(level, _indoors);
+                    _rainAudio.Update(frame.RainMix, targetTier, _indoors);
                 }
                 catch (Exception error)
                 {
@@ -117,11 +134,11 @@ namespace TSDynamicWeatherEffects
                     Logger.LogError(error);
                 }
             }
-            if (_surfaceFailed) return;
+            if (_surfaceFailed || (rain <= 0f && frame.Puddles <= 0f)) return;
             try
             {
                 if (_rainSurface == null) _rainSurface = new RainSurface();
-                _rainSurface.Update(camera, focus, _puddleSampler, level, _indoors);
+                _rainSurface.Update(camera, focus, _puddleSampler, rain, frame.Puddles, _indoors);
             }
             catch (Exception error)
             {
@@ -167,7 +184,10 @@ namespace TSDynamicWeatherEffects
         private void StopWeather()
         {
             StopRain();
-            _emitter?.Stop();
+            _rainEmitter?.Stop();
+            _snowEmitter?.Stop();
+            _precipitation?.Clear();
+            _transitions.Reset();
         }
 
         private void OnDisable()
@@ -181,7 +201,8 @@ namespace TSDynamicWeatherEffects
         private void OnDestroy()
         {
             _rainSurface?.Dispose();
-            _emitter?.Dispose();
+            _rainEmitter?.Dispose();
+            _snowEmitter?.Dispose();
         }
     }
 }

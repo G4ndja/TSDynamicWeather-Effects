@@ -16,8 +16,9 @@ namespace TSDynamicWeatherEffects
         private float _lastAmbient, _lastDirect, _lastShadows;
         private Color _lastSky, _lastSunColor;
 
-        public void Apply(Intensity level)
+        public void Apply(float weight)
         {
+            if (weight <= 0f) { Restore(); return; }
             if (_sun == null && Time.unscaledTime >= _nextSunSearch)
             {
                 _nextSunSearch = Time.unscaledTime + 1f;
@@ -27,7 +28,6 @@ namespace TSDynamicWeatherEffects
                 _hasSun = false;
             }
 
-            float weight = level == Intensity.Light ? 0.45f : level == Intensity.Heavy ? 1f : 0.74f;
             float ambient = RenderSettings.ambientIntensity;
             Color sky = RenderSettings.ambientSkyColor;
             if (!_hasAmbient || ambient != _lastAmbient) _ambient = ambient;

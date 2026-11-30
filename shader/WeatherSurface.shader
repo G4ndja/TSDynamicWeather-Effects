@@ -22,6 +22,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
             float4 _MainTex_TexelSize;
             float4x4 _WeatherInvProjection, _WeatherCameraToWorld;
             float4 _WeatherRegion, _WeatherParams;
+            float _WeatherPuddles;
 
             struct Varyings
             {
@@ -66,7 +67,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                 grid.y += _WeatherParams.z * (0.3 + 0.17 * HashCell(float2(lane, 16)).x);
                 float2 id = floor(grid);
                 float3 random = HashCell(id);
-                float weight = step(random.x, _WeatherParams.y);
+                float weight = smoothstep(random.x * 0.9, random.x * 0.9 + 0.14, _WeatherParams.y);
                 float2 center = float2(lerp(0.20, 0.80, random.y), lerp(0.27, 0.72, random.z));
                 float size = lerp(0.045, 0.105, random.z);
                 float2 local = (frac(grid) - center) / float2(size, size * 1.38);
@@ -104,13 +105,13 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                     const float3 skyTint = float3(0.54, 0.65, 0.77);
                     scene.rgb = scene.rgb * (1.0 - 0.18 * wet) + skyTint * (0.032 * wet * sheen);
                     float2 region = (world.xz - _WeatherRegion.xy) * _WeatherRegion.w;
-                    if (_WeatherRegion.w > 0.0 && normal.y > 0.79 && all(region >= 0.0) && all(region < 1.0))
+                    if (_WeatherPuddles > 0.0 && _WeatherRegion.w > 0.0 && normal.y > 0.79 && all(region >= 0.0) && all(region < 1.0))
                     {
                         float height = tex2D(_WeatherCover, region).r;
                         float exposedTile = 1.0 - smoothstep(0.09, 0.23, abs(world.y - height));
                         float perlin = tex2D(_WeatherNoise, world.xz * 0.065).r;
-                        float pool = smoothstep(0.55 - 0.12 * wet, 0.64 - 0.12 * wet, perlin)
-                            * smoothstep(0.79, 0.94, normal.y) * exposedTile * wet;
+                        float pool = smoothstep(0.55 - 0.12 * _WeatherPuddles, 0.64 - 0.12 * _WeatherPuddles, perlin)
+                            * smoothstep(0.79, 0.94, normal.y) * exposedTile * _WeatherPuddles;
                         half3 poolColor = scene.rgb * 0.62 + skyTint * (0.065 + 0.20 * sheen);
                         scene.rgb = lerp(scene.rgb, poolColor, pool);
                     }
