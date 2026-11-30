@@ -11,9 +11,10 @@ namespace TSDynamicWeatherEffects
     {
         private const CameraEvent SurfaceEvent = CameraEvent.BeforeForwardAlpha;
         private const CameraEvent DropsEvent = CameraEvent.AfterImageEffects;
+        private static readonly int SurfaceCopy = Shader.PropertyToID("_TSWeatherOpaqueCopy");
         private static readonly int DropsCopy = Shader.PropertyToID("_TSWeatherDropsCopy");
         private static readonly int Region = Shader.PropertyToID("_WeatherRegion");
-        private static readonly int Wetness = Shader.PropertyToID("_WeatherWetness");
+        private static readonly int Params = Shader.PropertyToID("_WeatherParams");
         private static readonly int Puddles = Shader.PropertyToID("_WeatherPuddles");
         private static readonly int Projection = Shader.PropertyToID("_WeatherInvProjection");
         private static readonly int CameraToWorld = Shader.PropertyToID("_WeatherCameraToWorld");
@@ -27,6 +28,7 @@ namespace TSDynamicWeatherEffects
         private readonly Material _material;
         private readonly Texture2D _noise;
         private Camera _camera;
+        private bool _surfaceHdr;
         private bool _surfaceAttached;
         private bool _dropsAttached;
         private float _wetness, _puddles, _openSky;
@@ -94,10 +96,11 @@ namespace TSDynamicWeatherEffects
             _puddles = puddles;
             if (_camera == null) _openSky = sheltered ? 0f : 1f;
             _openSky = Mathf.MoveTowards(_openSky, sheltered ? 0f : 1f, Time.unscaledDeltaTime * 2.2f);
-            if (_camera != camera)
+            if (_camera != camera || _surfaceHdr != camera.allowHDR)
             {
                 Detach();
                 _camera = camera;
+                _surfaceHdr = camera.allowHDR;
                 RecordSurfacePass();
                 _dropWidth = _dropHeight = 0;
             }
@@ -115,8 +118,11 @@ namespace TSDynamicWeatherEffects
         private void RecordSurfacePass()
         {
             _surfaces.Clear();
-            // Wetness and puddles are an affine blend in camera color. Leave uncovered pixels intact.
-            _surfaces.Blit(Texture2D.blackTexture, BuiltinRenderTextureType.CameraTarget, _material, 0);
+            _surfaces.GetTemporaryRT(SurfaceCopy, -1, -1, 0, FilterMode.Bilinear,
+                _surfaceHdr ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default);
+            _surfaces.Blit(BuiltinRenderTextureType.CameraTarget, SurfaceCopy);
+            _surfaces.Blit(SurfaceCopy, BuiltinRenderTextureType.CameraTarget, _material, 0);
+            _surfaces.ReleaseTemporaryRT(SurfaceCopy);
         }
 
         private void PrepareDropsPass(Camera camera)
@@ -155,7 +161,7 @@ namespace TSDynamicWeatherEffects
             _material.SetMatrix(Projection, GL.GetGPUProjectionMatrix(camera.projectionMatrix, false).inverse);
             _material.SetMatrix(CameraToWorld, camera.cameraToWorldMatrix);
             _material.SetVector(Region, _coverage.Texture == null ? Vector4.zero : _coverage.Region);
-            _material.SetFloat(Wetness, _wetness);
+            _material.SetVector(Params, new Vector4(_wetness, 0f, 0f, 0f));
             _material.SetFloat(DropAspect, 1f / Mathf.Max(0.01f, camera.aspect));
             _material.SetFloat(Puddles, _puddles);
         }
