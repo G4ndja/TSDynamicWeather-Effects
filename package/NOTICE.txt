@@ -1,0 +1,3 @@
+TSDynamicWeather-Effects is an unofficial mod for TaleSpire.
+The particle effects, procedural particle texture and package icon were created for this project.
+TaleSpire, Unity and BepInEx are separate products governed by their respective terms.

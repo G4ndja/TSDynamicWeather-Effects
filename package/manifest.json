@@ -1,0 +1,7 @@
+{
+  "name": "TSDynamicWeatherEffects",
+  "version_number": "0.1.0",
+  "website_url": "https://github.com/G4ndja/TSDynamicWeather-Effects",
+  "description": "Локальный дождь и снег для TaleSpire. Три уровня интенсивности, один эмиттер Unity и ограниченный бюджет частиц.",
+  "dependencies": ["bbepisTaleSpire-BepInExPack-5.4.22"]
+}
