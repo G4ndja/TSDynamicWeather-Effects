@@ -2,7 +2,6 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
 {
     Properties
     {
-        _MainTex ("Scene", 2D) = "white" {}
         _WeatherNoise ("Perlin noise", 2D) = "gray" {}
         _WeatherCover ("Exposed tiles", 2D) = "black" {}
     }
@@ -12,9 +11,8 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
         CGINCLUDE
             #include "UnityCG.cginc"
 
-            sampler2D _MainTex, _WeatherNoise, _WeatherCover;
+            sampler2D _WeatherNoise, _WeatherCover;
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
-            float4 _MainTex_TexelSize;
             float4x4 _WeatherInvProjection, _WeatherCameraToWorld;
             float4 _WeatherRegion;
             float _WeatherWetness, _WeatherPuddles;
@@ -22,19 +20,14 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
             struct Varyings
             {
                 float4 position : SV_POSITION;
-                float2 colorUv : TEXCOORD0;
-                float2 depthUv : TEXCOORD1;
+                float2 depthUv : TEXCOORD0;
             };
 
             Varyings WeatherVertex(appdata_img vertex)
             {
                 Varyings result;
                 result.position = UnityObjectToClipPos(vertex.vertex);
-                result.colorUv = vertex.texcoord.xy;
-                result.depthUv = result.colorUv;
-                #if UNITY_UV_STARTS_AT_TOP
-                if (_MainTex_TexelSize.y < 0.0) result.depthUv.y = 1.0 - result.depthUv.y;
-                #endif
+                result.depthUv = vertex.texcoord.xy;
                 return result;
             }
 
@@ -49,7 +42,6 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
 
             half4 SurfaceFragment(Varyings input) : SV_Target
             {
-                half4 scene = tex2D(_MainTex, input.colorUv);
                 float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, input.depthUv);
                 #if defined(UNITY_REVERSED_Z)
                 bool hasSurface = depth > 0.000001;
@@ -63,6 +55,8 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                 float3 view = normalize(_WorldSpaceCameraPos.xyz - world);
                 normal *= dot(normal, view) < 0.0 ? -1.0 : 1.0;
                 float2 region = (world.xz - _WeatherRegion.xy) * _WeatherRegion.w;
+                float transmission = 1.0;
+                float3 reflected = 0.0;
                 if (hasSurface && _WeatherRegion.w > 0.0 && all(region >= 0.0) && all(region < 1.0))
                 {
                     float2 heights = tex2D(_WeatherCover, region).rg;
@@ -73,25 +67,29 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                     float grazing = 1.0 - saturate(dot(normal, view));
                     float sheen = grazing * grazing;
                     const float3 skyTint = float3(0.54, 0.65, 0.77);
-                    scene.rgb = scene.rgb * (1.0 - 0.18 * wet) + skyTint * (0.032 * wet * sheen);
+                    transmission = 1.0 - 0.18 * wet;
+                    reflected = skyTint * (0.032 * wet * sheen);
                     if (_WeatherPuddles > 0.0 && normal.y > 0.79)
                     {
                         float exposedTile = 1.0 - smoothstep(0.09, 0.23, abs(world.y - heights.y));
                         float perlin = tex2D(_WeatherNoise, world.xz * 0.065).r;
                         float pool = smoothstep(0.55 - 0.12 * _WeatherPuddles, 0.64 - 0.12 * _WeatherPuddles, perlin)
                             * smoothstep(0.79, 0.94, normal.y) * exposedTile * _WeatherPuddles;
-                        half3 poolColor = scene.rgb * 0.62 + skyTint * (0.065 + 0.20 * sheen);
-                        scene.rgb = lerp(scene.rgb, poolColor, pool);
+                        float puddleTransmission = 1.0 - 0.38 * pool;
+                        transmission *= puddleTransmission;
+                        reflected = reflected * puddleTransmission + skyTint * ((0.065 + 0.20 * sheen) * pool);
                     }
                 }
 
-                return scene;
+                return half4(reflected, 1.0 - transmission);
             }
 
         ENDCG
 
         Pass
         {
+            Blend One OneMinusSrcAlpha
+            ColorMask RGB
             CGPROGRAM
             #pragma target 3.5
             #pragma vertex WeatherVertex

@@ -114,13 +114,9 @@ namespace TSDynamicWeatherEffects
 
         private void RecordSurfacePass()
         {
-            int copy = Shader.PropertyToID("_TSWeatherOpaqueCopy");
             _surfaces.Clear();
-            _surfaces.GetTemporaryRT(copy, -1, -1, 0, FilterMode.Bilinear,
-                _hdr ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default);
-            _surfaces.Blit(BuiltinRenderTextureType.CameraTarget, copy);
-            _surfaces.Blit(copy, BuiltinRenderTextureType.CameraTarget, _material, 0);
-            _surfaces.ReleaseTemporaryRT(copy);
+            // Wetness and puddles are an affine blend in camera color. Leave uncovered pixels intact.
+            _surfaces.Blit(Texture2D.blackTexture, BuiltinRenderTextureType.CameraTarget, _material, 0);
         }
 
         private void PrepareDropsPass(Camera camera)
