@@ -48,6 +48,7 @@ namespace TSDynamicWeatherEffects
             new Dictionary<Vector2Int, (float, float)>(MaxCachedCells);
         private float _time;
         private int _budget;
+        private int _refreshBudget;
 
         public PrecipitationMask(IRoofSampler sampler) => _sampler = sampler;
 
@@ -55,22 +56,25 @@ namespace TSDynamicWeatherEffects
         {
             _time = Time.unscaledTime;
             _budget = SamplesPerFrame;
+            _refreshBudget = SamplesPerFrame / 4;
         }
 
-        public bool IsSheltered(Vector3 position)
+        public bool TryIsSheltered(Vector3 position, out bool sheltered)
         {
             var cell = new Vector2Int(Mathf.FloorToInt(position.x / CellSize), Mathf.FloorToInt(position.z / CellSize));
-            if (!_roofs.TryGetValue(cell, out var roof) || roof.RefreshAt <= _time)
+            bool known = _roofs.TryGetValue(cell, out var roof);
+            if (_budget > 0 && (!known || (roof.RefreshAt <= _time && _refreshBudget > 0)))
             {
-                // Keep the last result on an expired cell until the query budget allows a refresh.
-                if (_budget == 0) return roof.RefreshAt == 0f || position.y <= roof.Height;
                 _budget--;
-                if (_roofs.Count == MaxCachedCells && roof.RefreshAt == 0f) _roofs.Clear();
+                if (known) _refreshBudget--;
+                else if (_roofs.Count == MaxCachedCells) _roofs.Clear();
                 float height = _sampler.SampleRoof((cell.x + 0.5f) * CellSize, (cell.y + 0.5f) * CellSize);
                 roof = (height, _time + RefreshSeconds);
                 _roofs[cell] = roof;
+                known = true;
             }
-            return position.y <= roof.Height;
+            sheltered = known && position.y <= roof.Height;
+            return known;
         }
 
         public void Clear() => _roofs.Clear();

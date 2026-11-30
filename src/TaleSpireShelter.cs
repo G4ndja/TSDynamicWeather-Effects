@@ -45,20 +45,21 @@ namespace TSDynamicWeatherEffects
             return new BoardSlice(hide, cutting ? cut : default);
         }
 
-        public float SamplePuddleSurface(float x, float z)
+        public Vector2 SampleSurface(float x, float z)
         {
             if (_bounds.Max.y < _bounds.Min.y || x < _bounds.Min.x || x > _bounds.Max.x ||
                 z < _bounds.Min.z || z > _bounds.Max.z)
-                return float.NegativeInfinity;
+                return PuddleCoverage.NoSurface;
             var sky = new float3(x, _bounds.Max.y + 1f, z);
             var down = new float3(0f, -1f, 0f);
             if (!_engine.Raycast(sky, down, out HitInfo first, sky.y - _bounds.Min.y + 1f, _geometry))
-                return float.NegativeInfinity;
-            if (first.normal.y < 0.68f ||
-                !_engine.Raycast(sky, down, out HitInfo tile, first.distance + 0.20f, _tiles) ||
-                tile.point.y < first.point.y - 0.18f)
-                return float.NegativeInfinity;
-            return tile.point.y;
+                return PuddleCoverage.NoSurface;
+            float tileHeight = PuddleCoverage.NoSurface.y;
+            if (first.normal.y >= 0.68f &&
+                _engine.Raycast(sky, down, out HitInfo tile, first.distance + 0.20f, _tiles) &&
+                tile.point.y >= first.point.y - 0.18f)
+                tileHeight = tile.point.y;
+            return new Vector2(first.point.y, tileHeight);
         }
     }
 }

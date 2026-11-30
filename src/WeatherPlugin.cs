@@ -5,7 +5,8 @@ using UnityEngine;
 
 namespace TSDynamicWeatherEffects
 {
-    [BepInPlugin("com.g4ndja.talespire.dynamicweather", "TSDynamicWeatherEffects", "0.4.0")]
+    [BepInPlugin("com.g4ndja.talespire.dynamicweather", "TSDynamicWeatherEffects", "0.4.1")]
+    [DefaultExecutionOrder(-1000)]
     public sealed class WeatherPlugin : BaseUnityPlugin
     {
         private static readonly string[] WeatherLabels = { "Выкл.", "Дождь", "Снег" };
@@ -18,7 +19,7 @@ namespace TSDynamicWeatherEffects
         private PrecipitationMask _precipitation;
         private readonly WeatherTransitions _transitions = new WeatherTransitions();
         private readonly RainLighting _lighting = new RainLighting();
-        private Func<float, float, float> _puddleSampler;
+        private Func<float, float, Vector2> _puddleSampler;
         private RainAudio _rainAudio;
         private RainSurface _rainSurface;
         private float _nextCoverCheck;
@@ -27,11 +28,14 @@ namespace TSDynamicWeatherEffects
         private bool _surfaceFailed;
         private Guid _board;
         private bool _failed;
+        private bool _menuOpen;
+        private WeatherKind _selection;
+        private Intensity _tier;
         private Rect _window = new Rect(32f, 80f, 320f, 160f);
 
         private void Awake()
         {
-            useGUILayout = false;
+            SetMenuOpen(false);
             AppStateManager.UsingCodeInjection = true;
             _shortcut = Config.Bind("Controls", "Menu", new KeyboardShortcut(KeyCode.F10, KeyCode.LeftControl),
                 "Toggle the weather window on a board.");
@@ -39,10 +43,20 @@ namespace TSDynamicWeatherEffects
             _intensity = Config.Bind("Weather", "Intensity", Intensity.Moderate, "Local precipitation intensity.");
         }
 
+        private void Update() => _lighting.RestoreBeforeAtmosphere();
+
+        private void SetMenuOpen(bool open)
+        {
+            _menuOpen = open;
+            useGUILayout = open;
+        }
+
         private void LateUpdate()
         {
-            if (_shortcut.Value.IsDown()) useGUILayout = !useGUILayout;
-            if (!useGUILayout && _weather.Value == WeatherKind.Off && _board == Guid.Empty) return;
+            if (_shortcut.Value.IsDown()) SetMenuOpen(!_menuOpen);
+            if (!_menuOpen && _weather.Value == WeatherKind.Off && _board == Guid.Empty) return;
+            WeatherKind selected = _weather.Value;
+            Intensity tier = _intensity.Value;
 
             Camera camera = null;
             Guid board = Guid.Empty;
@@ -57,16 +71,22 @@ namespace TSDynamicWeatherEffects
                 StopWeather();
                 _failed = false;
                 _board = board;
+                _transitions.Snap(board == Guid.Empty ? WeatherKind.Off : selected, tier);
             }
-            if (board == Guid.Empty) { useGUILayout = false; return; }
-            WeatherKind selected = _weather.Value;
-            Intensity tier = _intensity.Value;
+            if (board == Guid.Empty) { SetMenuOpen(false); return; }
+            if (selected != _selection || tier != _tier)
+            {
+                _failed = _audioFailed = _surfaceFailed = false;
+                _rainAudio?.AllowRetry();
+                _selection = selected;
+                _tier = tier;
+            }
             WeatherFrame frame = _transitions.Update(selected, tier, Time.unscaledTimeAsDouble);
             if (selected == WeatherKind.Off && (_failed || !frame.HasEffects))
             {
                 StopWeather();
                 _failed = false;
-                if (!useGUILayout) _board = Guid.Empty;
+                if (!_menuOpen) _board = Guid.Empty;
                 return;
             }
             if (_failed) return;
@@ -75,7 +95,7 @@ namespace TSDynamicWeatherEffects
                 if (_shelter == null)
                 {
                     _shelter = new TaleSpireShelter();
-                    _puddleSampler = _shelter.SamplePuddleSurface;
+                    _puddleSampler = _shelter.SampleSurface;
                     _precipitation = new PrecipitationMask(_shelter);
                 }
                 if (!_shelter.BeginFrame()) { StopWeather(); return; }
@@ -125,7 +145,7 @@ namespace TSDynamicWeatherEffects
                 try
                 {
                     if (_rainAudio == null) _rainAudio = new RainAudio(gameObject);
-                    _rainAudio.Update(frame.RainMix, targetTier, _indoors);
+                    _rainAudio.Update(frame, targetTier, _indoors);
                 }
                 catch (Exception error)
                 {
@@ -151,7 +171,7 @@ namespace TSDynamicWeatherEffects
 
         private void OnGUI()
         {
-            if (!useGUILayout) return;
+            if (!_menuOpen) return;
             _window = GUILayout.Window(GetInstanceID(), _window, DrawWindow, "Погода");
             _window.x = Mathf.Clamp(_window.x, 0f, Mathf.Max(0f, Screen.width - _window.width));
             _window.y = Mathf.Clamp(_window.y, 0f, Mathf.Max(0f, Screen.height - _window.height));
@@ -168,7 +188,7 @@ namespace TSDynamicWeatherEffects
             if (intensity != (int)_intensity.Value) _intensity.Value = (Intensity)intensity;
             if (_failed) GUILayout.Label("Не удалось включить эффект. Подробности в логе BepInEx.");
             GUILayout.Space(6f);
-            if (GUILayout.Button("Закрыть")) useGUILayout = false;
+            if (GUILayout.Button("Закрыть")) SetMenuOpen(false);
             GUI.DragWindow(new Rect(0f, 0f, _window.width, 22f));
         }
 
@@ -187,14 +207,13 @@ namespace TSDynamicWeatherEffects
             _rainEmitter?.Stop();
             _snowEmitter?.Stop();
             _precipitation?.Clear();
-            _transitions.Reset();
         }
 
         private void OnDisable()
         {
             StopWeather();
             _board = Guid.Empty;
-            useGUILayout = false;
+            SetMenuOpen(false);
             _failed = false;
         }
 

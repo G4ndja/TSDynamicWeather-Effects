@@ -62,6 +62,13 @@ namespace TSDynamicWeatherEffects
 
         public void Restore()
         {
+            RestoreBeforeAtmosphere();
+            _sun = null;
+            _nextSunSearch = 0f;
+        }
+
+        public void RestoreBeforeAtmosphere()
+        {
             // Leave any newer values written by the game's atmosphere in place.
             if (_hasAmbient)
             {
@@ -75,9 +82,7 @@ namespace TSDynamicWeatherEffects
                 if (_sun.shadowStrength == _lastShadows) _sun.shadowStrength = _shadows;
                 if (_sun.color.Equals(_lastSunColor)) _sun.color = _sunColor;
             }
-            _sun = null;
             _hasSun = false;
-            _nextSunSearch = 0f;
         }
     }
 }

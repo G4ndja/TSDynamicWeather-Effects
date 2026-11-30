@@ -9,12 +9,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
     SubShader
     {
         Cull Off ZWrite Off ZTest Always
-        Pass
-        {
-            CGPROGRAM
-            #pragma target 3.5
-            #pragma vertex WeatherVertex
-            #pragma fragment WeatherFragment
+        CGINCLUDE
             #include "UnityCG.cginc"
 
             sampler2D _MainTex, _WeatherNoise, _WeatherCover;
@@ -78,13 +73,9 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                 return float3(local * dome * 0.005 * weight, glint * weight);
             }
 
-            half4 WeatherFragment(Varyings input) : SV_Target
+            half4 SurfaceFragment(Varyings input) : SV_Target
             {
-                float3 drop = 0.0;
-                if (_WeatherParams.y > 0.001)
-                    drop = Drop(input.colorUv);
-
-                half4 scene = tex2D(_MainTex, saturate(input.colorUv + drop.xy));
+                half4 scene = tex2D(_MainTex, input.colorUv);
                 float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, input.depthUv);
                 #if defined(UNITY_REVERSED_Z)
                 bool hasSurface = depth > 0.000001;
@@ -97,18 +88,21 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                 float3 normal = crossNormal * rsqrt(max(dot(crossNormal, crossNormal), 1e-16));
                 float3 view = normalize(_WorldSpaceCameraPos.xyz - world);
                 normal *= dot(normal, view) < 0.0 ? -1.0 : 1.0;
-                if (hasSurface)
+                float2 region = (world.xz - _WeatherRegion.xy) * _WeatherRegion.w;
+                if (hasSurface && _WeatherRegion.w > 0.0 && all(region >= 0.0) && all(region < 1.0))
                 {
-                    float wet = _WeatherParams.x;
+                    float2 heights = tex2D(_WeatherCover, region).rg;
+                    // Match visible geometry to the exposed collision surface in this board cell.
+                    // Lower floors and geometry above the known surface (such as minis) stay dry.
+                    float exposed = 1.0 - smoothstep(0.12, 0.30, abs(world.y - heights.x));
+                    float wet = _WeatherParams.x * exposed;
                     float grazing = 1.0 - saturate(dot(normal, view));
                     float sheen = grazing * grazing;
                     const float3 skyTint = float3(0.54, 0.65, 0.77);
                     scene.rgb = scene.rgb * (1.0 - 0.18 * wet) + skyTint * (0.032 * wet * sheen);
-                    float2 region = (world.xz - _WeatherRegion.xy) * _WeatherRegion.w;
-                    if (_WeatherPuddles > 0.0 && _WeatherRegion.w > 0.0 && normal.y > 0.79 && all(region >= 0.0) && all(region < 1.0))
+                    if (_WeatherPuddles > 0.0 && normal.y > 0.79)
                     {
-                        float height = tex2D(_WeatherCover, region).r;
-                        float exposedTile = 1.0 - smoothstep(0.09, 0.23, abs(world.y - height));
+                        float exposedTile = 1.0 - smoothstep(0.09, 0.23, abs(world.y - heights.y));
                         float perlin = tex2D(_WeatherNoise, world.xz * 0.065).r;
                         float pool = smoothstep(0.55 - 0.12 * _WeatherPuddles, 0.64 - 0.12 * _WeatherPuddles, perlin)
                             * smoothstep(0.79, 0.94, normal.y) * exposedTile * _WeatherPuddles;
@@ -117,9 +111,33 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                     }
                 }
 
+                return scene;
+            }
+
+            half4 DropsFragment(Varyings input) : SV_Target
+            {
+                float3 drop = Drop(input.colorUv);
+                half4 scene = tex2D(_MainTex, saturate(input.colorUv + drop.xy));
                 scene.rgb = scene.rgb * (1.0 - 0.13 * drop.z) + float3(0.19, 0.23, 0.27) * drop.z;
                 return scene;
             }
+        ENDCG
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex WeatherVertex
+            #pragma fragment SurfaceFragment
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex WeatherVertex
+            #pragma fragment DropsFragment
             ENDCG
         }
     }

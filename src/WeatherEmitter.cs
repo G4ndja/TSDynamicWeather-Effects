@@ -5,9 +5,6 @@ using Object = UnityEngine.Object;
 
 namespace TSDynamicWeatherEffects
 {
-    internal enum WeatherKind { Off, Rain, Snow }
-    internal enum Intensity { Light, Moderate, Heavy }
-
     internal sealed class WeatherEmitter : IDisposable
     {
         private readonly GameObject _host;
@@ -20,6 +17,7 @@ namespace TSDynamicWeatherEffects
         private readonly int _tintProperty;
         private readonly Color _baseTint;
         private readonly float _lightRate;
+        private readonly Color32 _particleColor;
         private float _rate;
         private Camera _camera;
         private Vector3 _box;
@@ -27,8 +25,11 @@ namespace TSDynamicWeatherEffects
         public WeatherEmitter(Transform parent, WeatherKind kind, PrecipitationMask mask)
         {
             _mask = mask;
-            _lightRate = kind == WeatherKind.Rain ? 180f : 40f;
+            bool rain = kind == WeatherKind.Rain;
+            _lightRate = WeatherPresets.Rate(kind, Intensity.Light);
+            _particleColor = rain ? new Color(0.72f, 0.85f, 1f, 0.68f) : new Color(0.94f, 0.97f, 1f, 0.92f);
             _host = new GameObject("TSDynamicWeatherEffects." + kind);
+            _host.layer = LayerMask.NameToLayer("Default");
             _host.hideFlags = HideFlags.DontSave;
             _host.SetActive(false);
             _host.transform.SetParent(parent, false);
@@ -127,7 +128,8 @@ namespace TSDynamicWeatherEffects
 
         public void Show(Camera camera, float boardHeight, float rate, in BoardSlice slice)
         {
-            if (rate <= 0f || camera == null || !camera.isActiveAndEnabled || camera.cullingMask == 0)
+            if (rate <= 0f || camera == null || !camera.isActiveAndEnabled ||
+                (camera.cullingMask & (1 << _host.layer)) == 0)
             {
                 Stop();
                 return;
@@ -164,11 +166,6 @@ namespace TSDynamicWeatherEffects
                 }
                 _rate = rate;
             }
-            if ((camera.cullingMask & (1 << _host.layer)) == 0)
-            {
-                for (int layer = 0; layer < 32; layer++)
-                    if ((camera.cullingMask & (1 << layer)) != 0) { _host.layer = layer; break; }
-            }
             if (restart || travelSquared > 0.000001f || emitter.rotation != view.rotation)
                 emitter.SetPositionAndRotation(center, view.rotation);
             var box = new Vector3(width * 1.22f, height * 1.32f, thickness);
@@ -191,14 +188,25 @@ namespace TSDynamicWeatherEffects
         {
             int count = _particles.GetParticles(_visibleParticles);
             int kept = 0;
+            bool updated = false;
             for (int i = 0; i < count; i++)
             {
-                Vector3 position = _visibleParticles[i].position;
-                if (slice.Hides(position) || _mask.IsSheltered(position)) continue;
-                if (i != kept) _visibleParticles[kept] = _visibleParticles[i];
+                var particle = _visibleParticles[i];
+                Vector3 position = particle.position;
+                if (slice.Hides(position)) continue;
+                bool known = _mask.TryIsSheltered(position, out bool sheltered);
+                if (sheltered) continue;
+                // Pending samples keep the particle alive but hidden until its column is known.
+                byte alpha = known ? _particleColor.a : (byte)0;
+                if (particle.startColor.a != alpha)
+                {
+                    particle.startColor = new Color32(_particleColor.r, _particleColor.g, _particleColor.b, alpha);
+                    updated = true;
+                }
+                _visibleParticles[kept] = particle;
                 kept++;
             }
-            if (kept != count) _particles.SetParticles(_visibleParticles, kept);
+            if (updated || kept != count) _particles.SetParticles(_visibleParticles, kept);
         }
 
         private void Configure(WeatherKind kind)
@@ -210,7 +218,7 @@ namespace TSDynamicWeatherEffects
                 new ParticleSystem.MinMaxCurve(3.20f, 5f);
             main.startSize = rain ? new ParticleSystem.MinMaxCurve(0.011f, 0.019f) :
                 new ParticleSystem.MinMaxCurve(0.0225f, 0.0475f);
-            main.startColor = rain ? new Color(0.72f, 0.85f, 1f, 0.68f) : new Color(0.94f, 0.97f, 1f, 0.92f);
+            main.startColor = (Color)_particleColor;
             var velocity = _particles.velocityOverLifetime;
             velocity.x = rain ? new ParticleSystem.MinMaxCurve(-1.9f, -1.5f) : new ParticleSystem.MinMaxCurve(-0.55f, 0.22f);
             velocity.y = rain ? new ParticleSystem.MinMaxCurve(-13f, -10f) : new ParticleSystem.MinMaxCurve(-1.7f, -0.9f);

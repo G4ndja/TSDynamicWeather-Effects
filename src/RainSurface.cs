@@ -8,23 +8,24 @@ namespace TSDynamicWeatherEffects
 {
     internal sealed class RainSurface : IDisposable
     {
-        private const CameraEvent Pass = CameraEvent.AfterForwardAlpha;
-        private static readonly int SceneCopy = Shader.PropertyToID("_TSWeatherSceneCopy");
+        private const CameraEvent SurfaceEvent = CameraEvent.BeforeForwardAlpha;
+        private const CameraEvent DropsEvent = CameraEvent.AfterForwardAlpha;
         private static readonly int Region = Shader.PropertyToID("_WeatherRegion");
         private static readonly int Params = Shader.PropertyToID("_WeatherParams");
         private static readonly int Puddles = Shader.PropertyToID("_WeatherPuddles");
         private static readonly int Projection = Shader.PropertyToID("_WeatherInvProjection");
         private static readonly int CameraToWorld = Shader.PropertyToID("_WeatherCameraToWorld");
-        private readonly CommandBuffer _commands = new CommandBuffer { name = "TaleSpire rain surfaces and droplets" };
+        private readonly CommandBuffer _surfaces = new CommandBuffer { name = "TaleSpire wet opaque surfaces" };
+        private readonly CommandBuffer _droplets = new CommandBuffer { name = "TaleSpire screen droplets" };
         private readonly PuddleCoverage _coverage = new PuddleCoverage();
         private readonly Stream _bundleStream;
         private readonly AssetBundle _bundle;
         private readonly Material _material;
         private readonly Texture2D _noise;
         private Camera _camera;
-        private bool _requestedDepth;
         private bool _hdr;
-        private bool _deferred;
+        private bool _surfaceAttached;
+        private bool _dropsAttached;
         private float _wetness, _drops, _puddles, _openSky;
 
         public RainSurface()
@@ -81,30 +82,50 @@ namespace TSDynamicWeatherEffects
                 Mathf.Lerp(Mathf.PerlinNoise(x, y - span), Mathf.PerlinNoise(x - span, y - span), blendU), blendV);
         }
 
-        public void Update(Camera camera, Vector3 focus, Func<float, float, float> sampleSurface,
+        public void Update(Camera camera, Vector3 focus, Func<float, float, Vector2> sampleSurface,
             float rainStrength, float puddles, bool sheltered)
         {
-            _coverage.Update(focus, sampleSurface);
             _wetness = rainStrength;
             _puddles = puddles;
+            if (_camera == null) _openSky = sheltered ? 0f : 1f;
             _openSky = Mathf.MoveTowards(_openSky, sheltered ? 0f : 1f, Time.unscaledDeltaTime * 2.2f);
             _drops = 0.58f * rainStrength * _openSky;
-            bool deferred = camera.actualRenderingPath == RenderingPath.DeferredShading;
-            if (_camera == camera && _hdr == camera.allowHDR && _deferred == deferred) return;
-            Detach();
-            _camera = camera;
-            _hdr = camera.allowHDR;
-            _deferred = deferred;
-            // Deferred cameras already have the scene depth buffer.
-            _requestedDepth = !_deferred && (camera.depthTextureMode & DepthTextureMode.Depth) == 0;
-            if (_requestedDepth) camera.depthTextureMode |= DepthTextureMode.Depth;
-            _commands.Clear();
-            _commands.GetTemporaryRT(SceneCopy, -1, -1, 0, FilterMode.Bilinear,
+            if (_camera != camera || _hdr != camera.allowHDR)
+            {
+                Detach();
+                _camera = camera;
+                _hdr = camera.allowHDR;
+                RecordPass(_surfaces, "_TSWeatherOpaqueCopy", 0);
+                RecordPass(_droplets, "_TSWeatherDropsCopy", 1);
+            }
+            bool hasDepth = camera.actualRenderingPath == RenderingPath.DeferredShading ||
+                (camera.depthTextureMode & DepthTextureMode.Depth) != 0;
+            bool needsSurface = hasDepth && _coverage.Texture != null && (rainStrength > 0f || puddles > 0f);
+            if (needsSurface) _coverage.Update(focus, sampleSurface);
+            SetPass(SurfaceEvent, _surfaces, needsSurface, ref _surfaceAttached);
+            SetPass(DropsEvent, _droplets, _drops > 0f, ref _dropsAttached);
+        }
+
+        private void RecordPass(CommandBuffer buffer, string copyName, int pass)
+        {
+            int copy = Shader.PropertyToID(copyName);
+            buffer.Clear();
+            buffer.GetTemporaryRT(copy, -1, -1, 0, FilterMode.Bilinear,
                 _hdr ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default);
-            _commands.Blit(BuiltinRenderTextureType.CameraTarget, SceneCopy);
-            _commands.Blit(SceneCopy, BuiltinRenderTextureType.CameraTarget, _material);
-            _commands.ReleaseTemporaryRT(SceneCopy);
-            _camera.AddCommandBuffer(Pass, _commands);
+            buffer.Blit(BuiltinRenderTextureType.CameraTarget, copy);
+            buffer.Blit(copy, BuiltinRenderTextureType.CameraTarget, _material, pass);
+            buffer.ReleaseTemporaryRT(copy);
+        }
+
+        private void SetPass(CameraEvent stage, CommandBuffer buffer, bool active, ref bool attached)
+        {
+            if (active == attached) return;
+            if (_camera != null)
+            {
+                if (active) _camera.AddCommandBuffer(stage, buffer);
+                else _camera.RemoveCommandBuffer(stage, buffer);
+            }
+            attached = active;
         }
 
         private void PrepareCamera(Camera camera)
@@ -119,11 +140,8 @@ namespace TSDynamicWeatherEffects
 
         private void Detach()
         {
-            if (_camera != null)
-            {
-                _camera.RemoveCommandBuffer(Pass, _commands);
-                if (_requestedDepth) _camera.depthTextureMode &= ~DepthTextureMode.Depth;
-            }
+            SetPass(SurfaceEvent, _surfaces, false, ref _surfaceAttached);
+            SetPass(DropsEvent, _droplets, false, ref _dropsAttached);
             _camera = null;
         }
 
@@ -138,7 +156,8 @@ namespace TSDynamicWeatherEffects
         {
             Camera.onPreRender -= PrepareCamera;
             Detach();
-            _commands.Release();
+            _surfaces.Release();
+            _droplets.Release();
             _coverage.Dispose();
             if (_material != null) Object.Destroy(_material);
             if (_noise != null) Object.Destroy(_noise);

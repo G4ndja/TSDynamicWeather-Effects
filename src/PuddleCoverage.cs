@@ -6,6 +6,7 @@ namespace TSDynamicWeatherEffects
 {
     internal sealed class PuddleCoverage : IDisposable
     {
+        public static readonly Vector2 NoSurface = new Vector2(-1000000f, -1000000f);
         private const int Side = 48;
         private const int SamplesPerFrame = 24;
         private const int AnchorStep = 4;
@@ -14,12 +15,12 @@ namespace TSDynamicWeatherEffects
         private struct Cell
         {
             public Vector2Int Position;
-            public float Height;
+            public Vector2 Heights;
             public float Expires;
         }
 
         private readonly Cell[] _cache = new Cell[Side * Side];
-        private readonly float[] _pixels = new float[Side * Side];
+        private readonly Vector2[] _pixels = new Vector2[Side * Side];
         private readonly Vector2Int[] _scanOrder = MakeScanOrder();
         private Vector2Int _origin;
         private Vector2Int _anchor;
@@ -33,8 +34,8 @@ namespace TSDynamicWeatherEffects
 
         public PuddleCoverage()
         {
-            if (!SystemInfo.SupportsTextureFormat(TextureFormat.RFloat)) return;
-            Texture = new Texture2D(Side, Side, TextureFormat.RFloat, false, true)
+            if (!SystemInfo.SupportsTextureFormat(TextureFormat.RGFloat)) return;
+            Texture = new Texture2D(Side, Side, TextureFormat.RGFloat, false, true)
             {
                 name = "Rain exposed tiles",
                 hideFlags = HideFlags.DontSave,
@@ -59,7 +60,7 @@ namespace TSDynamicWeatherEffects
         private ref Cell At(Vector2Int position) =>
             ref _cache[Modulo(position.y) * Side + Modulo(position.x)];
 
-        public void Update(Vector3 focus, Func<float, float, float> sample)
+        public void Update(Vector3 focus, Func<float, float, Vector2> sample)
         {
             if (Texture == null) return;
             float now = Time.unscaledTime;
@@ -83,7 +84,7 @@ namespace TSDynamicWeatherEffects
                 if (cell.Expires > now && cell.Position == position) continue;
                 cell = new Cell
                 {
-                    Position = position, Height = sample(position.x + 0.5f, position.y + 0.5f),
+                    Position = position, Heights = sample(position.x + 0.5f, position.y + 0.5f),
                     Expires = now + Expiry
                 };
                 samples++;
@@ -95,7 +96,7 @@ namespace TSDynamicWeatherEffects
             {
                 Vector2Int pos = _origin + new Vector2Int(i % Side, i / Side);
                 ref Cell cell = ref At(pos);
-                _pixels[i] = cell.Expires > 0f && cell.Position == pos ? cell.Height : float.NegativeInfinity;
+                _pixels[i] = cell.Expires > 0f && cell.Position == pos ? cell.Heights : NoSurface;
             }
             Texture.SetPixelData(_pixels, 0);
             Texture.Apply(false, false);
