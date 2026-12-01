@@ -16,6 +16,14 @@ $manifest = Get-Content -LiteralPath $manifestFile -Raw -Encoding utf8 | Convert
 $projectVersion = ([xml](Get-Content -LiteralPath $projectFile -Raw)).Project.PropertyGroup.Version
 $source = Get-Content -LiteralPath (Join-Path $root 'src/WeatherPlugin.cs') -Raw
 $pluginVersion = [regex]::Match($source, 'public const string PluginVersion = "([^"]+)";').Groups[1].Value
+$tomlFile = Join-Path $root 'thunderstore.toml'
+if (Test-Path -LiteralPath $tomlFile -PathType Leaf) {
+    $tomlText = Get-Content -LiteralPath $tomlFile -Raw -Encoding utf8
+    $tomlVersion = [regex]::Match($tomlText, 'versionNumber\s*=\s*"([^"]+)"').Groups[1].Value
+    if ($tomlVersion -ne $manifest.version_number) {
+        throw "Version mismatch in thunderstore.toml ($tomlVersion) vs manifest ($($manifest.version_number))."
+    }
+}
 if (!$manifest.version_number -or $manifest.version_number -ne $projectVersion -or $manifest.version_number -ne $pluginVersion) {
     throw "Version mismatch in manifest ($($manifest.version_number)), csproj ($projectVersion), or WeatherPlugin ($pluginVersion)."
 }
