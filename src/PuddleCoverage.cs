@@ -8,7 +8,8 @@ namespace TSDynamicWeatherEffects
     {
         public static readonly Vector2 NoSurface = new Vector2(-1000000f, -1000000f);
         private const int Side = 48;
-        private const int SamplesPerFrame = 24;
+        private const int SamplesPerFrame = 32;
+        private const int InitialSamples = 160;
         private const int AnchorStep = 4;
         private const float Expiry = 2.5f;
 
@@ -66,7 +67,8 @@ namespace TSDynamicWeatherEffects
             float now = Time.unscaledTime;
             var anchor = new Vector2Int(Mathf.FloorToInt(focus.x / AnchorStep) * AnchorStep,
                 Mathf.FloorToInt(focus.z / AnchorStep) * AnchorStep);
-            bool moved = !_placed || anchor != _anchor;
+            bool initial = !_placed;
+            bool moved = initial || anchor != _anchor;
             if (moved)
             {
                 _anchor = anchor;
@@ -75,8 +77,9 @@ namespace TSDynamicWeatherEffects
                 _placed = true;
             }
 
+            int budget = initial ? InitialSamples : SamplesPerFrame;
             int samples = 0;
-            for (int visited = 0; visited < _scanOrder.Length && samples < SamplesPerFrame; visited++)
+            for (int visited = 0; visited < _scanOrder.Length && samples < budget; visited++)
             {
                 Vector2Int position = _origin + _scanOrder[_cursor];
                 _cursor = (_cursor + 1) % _scanOrder.Length;
@@ -84,7 +87,8 @@ namespace TSDynamicWeatherEffects
                 if (cell.Expires > now && cell.Position == position) continue;
                 cell = new Cell
                 {
-                    Position = position, Heights = sample(position.x + 0.5f, position.y + 0.5f),
+                    Position = position,
+                    Heights = sample(position.x + 0.5f, position.y + 0.5f),
                     Expires = now + Expiry
                 };
                 samples++;

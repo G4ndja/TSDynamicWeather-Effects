@@ -4,15 +4,17 @@ namespace TSDynamicWeatherEffects
 {
     internal enum WeatherKind { Off, Rain, Snow }
     internal enum Intensity { Light, Moderate, Heavy }
+    internal enum WindStrength { Calm, Breeze, Gale }
 
     internal static class WeatherPresets
     {
         private static readonly (float Rain, float Snow, float Strength)[] Presets =
         {
-            (180f, 40f, 0.45f), (420f, 114f, 0.72f), (800f, 216f, 1f)
+            (190f, 44f, 0.45f), (440f, 120f, 0.72f), (820f, 230f, 1f)
         };
 
         public static (float Rain, float Snow, float Strength) Get(Intensity tier) => Presets[(int)tier];
+
         public static float Rate(WeatherKind kind, Intensity tier) =>
             kind == WeatherKind.Rain ? Get(tier).Rain : Get(tier).Snow;
 
@@ -34,9 +36,17 @@ namespace TSDynamicWeatherEffects
     internal readonly struct WeatherFrame
     {
         public readonly float LightRain, ModerateRain, HeavyRain, SnowRate, Puddles;
-        public float RainRate => LightRain * WeatherPresets.Get(Intensity.Light).Rain +
-            ModerateRain * WeatherPresets.Get(Intensity.Moderate).Rain + HeavyRain * WeatherPresets.Get(Intensity.Heavy).Rain;
-        public float RainStrength => RainVolume(Intensity.Light) + RainVolume(Intensity.Moderate) + RainVolume(Intensity.Heavy);
+
+        public float RainRate =>
+            LightRain * WeatherPresets.Get(Intensity.Light).Rain +
+            ModerateRain * WeatherPresets.Get(Intensity.Moderate).Rain +
+            HeavyRain * WeatherPresets.Get(Intensity.Heavy).Rain;
+
+        public float RainStrength =>
+            RainVolume(Intensity.Light) + RainVolume(Intensity.Moderate) + RainVolume(Intensity.Heavy);
+
+        public float SnowStrength => SnowRate / WeatherPresets.Get(Intensity.Heavy).Snow;
+
         public bool HasEffects => RainRate > 0f || SnowRate > 0f || Puddles > 0f;
 
         public WeatherFrame(float light, float moderate, float heavy, float snow, float puddles = 0f)
@@ -66,15 +76,19 @@ namespace TSDynamicWeatherEffects
         private float _puddlesFrom, _puddlesTarget;
         private double _puddlesStarted;
 
+        public bool IsTransitioning { get; private set; }
+
         public WeatherFrame Update(WeatherKind kind, Intensity tier, double now)
         {
-            float t = Blend(now, _started, WeatherSeconds);
-            float puddles = Lerp(_puddlesFrom, _puddlesTarget, Blend(now, _puddlesStarted, PuddleSeconds));
+            float weatherT = Blend(now, _started, WeatherSeconds);
+            float puddleT = Blend(now, _puddlesStarted, PuddleSeconds);
+            float puddles = Lerp(_puddlesFrom, _puddlesTarget, puddleT);
             var current = new WeatherFrame(
-                Lerp(_from.LightRain, _target.LightRain, t),
-                Lerp(_from.ModerateRain, _target.ModerateRain, t),
-                Lerp(_from.HeavyRain, _target.HeavyRain, t),
-                Lerp(_from.SnowRate, _target.SnowRate, t), puddles);
+                Lerp(_from.LightRain, _target.LightRain, weatherT),
+                Lerp(_from.ModerateRain, _target.ModerateRain, weatherT),
+                Lerp(_from.HeavyRain, _target.HeavyRain, weatherT),
+                Lerp(_from.SnowRate, _target.SnowRate, weatherT), puddles);
+
             if (_kind != kind || (kind != WeatherKind.Off && _tier != tier))
             {
                 _from = current;
@@ -82,14 +96,24 @@ namespace TSDynamicWeatherEffects
                 _kind = kind;
                 _tier = tier;
                 _started = now;
+                weatherT = 0f;
                 float amount = _target.RainStrength;
                 if (_puddlesTarget != amount)
                 {
                     _puddlesFrom = puddles;
                     _puddlesTarget = amount;
                     _puddlesStarted = now;
+                    puddleT = 0f;
                 }
             }
+
+            bool weatherActive = weatherT < 1f && (
+                _from.LightRain != _target.LightRain ||
+                _from.ModerateRain != _target.ModerateRain ||
+                _from.HeavyRain != _target.HeavyRain ||
+                _from.SnowRate != _target.SnowRate);
+            bool puddlesActive = puddleT < 1f && _puddlesFrom != _puddlesTarget;
+            IsTransitioning = weatherActive || puddlesActive;
             return current;
         }
 
@@ -99,12 +123,15 @@ namespace TSDynamicWeatherEffects
             _tier = tier;
             _from = _target = Target(kind, tier);
             _puddlesFrom = _puddlesTarget = _target.RainStrength;
+            IsTransitioning = false;
         }
 
         private static WeatherFrame Target(WeatherKind kind, Intensity tier)
         {
             if (kind == WeatherKind.Rain)
-                return new WeatherFrame(tier == Intensity.Light ? 1f : 0f, tier == Intensity.Moderate ? 1f : 0f,
+                return new WeatherFrame(
+                    tier == Intensity.Light ? 1f : 0f,
+                    tier == Intensity.Moderate ? 1f : 0f,
                     tier == Intensity.Heavy ? 1f : 0f, 0f);
             return new WeatherFrame(0f, 0f, 0f, kind == WeatherKind.Snow ? WeatherPresets.Get(tier).Snow : 0f);
         }

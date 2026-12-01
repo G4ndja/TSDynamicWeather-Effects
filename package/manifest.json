@@ -1,7 +1,7 @@
 {
   "name": "TSDynamicWeatherEffects",
-  "version_number": "0.4.7",
+  "version_number": "0.5.0",
   "website_url": "https://github.com/G4ndja/TSDynamicWeather-Effects",
-  "description": "Дождь и снег для TaleSpire. Звук дождя, процедурные лужи, намокание поверхностей и капли на экране.",
+  "description": "Client-side rain and snow for TaleSpire with wind presets, ground splashes, Perlin puddles, wet surfaces, camera lens droplets, overcast sky, and native rain audio.",
   "dependencies": ["bbepisTaleSpire-BepInExPack-5.4.22"]
 }

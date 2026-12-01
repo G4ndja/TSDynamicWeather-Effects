@@ -31,7 +31,7 @@ namespace TSDynamicWeatherEffects
         private bool _surfaceHdr;
         private bool _surfaceAttached;
         private bool _dropsAttached;
-        private float _wetness, _puddles, _openSky;
+        private float _wetness, _ripples, _puddles, _openSky;
         private int _dropWidth, _dropHeight;
         private GraphicsFormat _dropFormat;
 
@@ -90,9 +90,10 @@ namespace TSDynamicWeatherEffects
         }
 
         public void Update(Camera camera, Vector3 focus, Func<float, float, Vector2> sampleSurface,
-            float rainStrength, float puddles, bool sheltered, bool drawWetSurfaces = true, bool drawDrops = true)
+            float rainStrength, float puddles, bool sheltered, bool drawWetSurfaces, bool drawRipples, bool drawDrops)
         {
             _wetness = rainStrength;
+            _ripples = drawRipples ? rainStrength : 0f;
             _puddles = puddles;
             if (_camera == null) _openSky = sheltered ? 0f : 1f;
             _openSky = Mathf.MoveTowards(_openSky, sheltered ? 0f : 1f, Time.unscaledDeltaTime * 2.2f);
@@ -158,12 +159,16 @@ namespace TSDynamicWeatherEffects
         private void PrepareCamera(Camera camera)
         {
             if (camera != _camera) return;
-            _material.SetMatrix(Projection, GL.GetGPUProjectionMatrix(camera.projectionMatrix, false).inverse);
-            _material.SetMatrix(CameraToWorld, camera.cameraToWorldMatrix);
-            _material.SetVector(Region, _coverage.Texture == null ? Vector4.zero : _coverage.Region);
-            _material.SetVector(Params, new Vector4(_wetness, 0f, 0f, 0f));
-            _material.SetFloat(DropAspect, 1f / Mathf.Max(0.01f, camera.aspect));
-            _material.SetFloat(Puddles, _puddles);
+            if (_surfaceAttached)
+            {
+                _material.SetMatrix(Projection, GL.GetGPUProjectionMatrix(camera.projectionMatrix, false).inverse);
+                _material.SetMatrix(CameraToWorld, camera.cameraToWorldMatrix);
+                _material.SetVector(Region, _coverage.Texture == null ? Vector4.zero : _coverage.Region);
+                _material.SetVector(Params, new Vector4(_wetness, _ripples, Time.unscaledTime, 0f));
+                _material.SetFloat(Puddles, _puddles);
+            }
+            if (_dropsAttached)
+                _material.SetFloat(DropAspect, 1f / Mathf.Max(0.01f, camera.aspect));
         }
 
         private void Detach()
@@ -178,7 +183,7 @@ namespace TSDynamicWeatherEffects
             Detach();
             _coverage.Clear();
             _screenDrops.Reset();
-            _wetness = _puddles = _openSky = 0f;
+            _wetness = _ripples = _puddles = _openSky = 0f;
         }
 
         public void Dispose()

@@ -2,8 +2,16 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <LangVersion>9.0</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <TaleSpireManagedDir Condition="'$(TaleSpireManagedDir)' == ''">$(MSBuildProgramFiles32)\Steam\steamapps\common\TaleSpire\TaleSpire_Data\Managed</TaleSpireManagedDir>
+    <GaleProfileDir Condition="'$(GaleProfileDir)' == ''">$(APPDATA)\com.kesomannen.gale\talespire\profiles\ModDevMain</GaleProfileDir>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../src/WeatherTransitions.cs" Link="WeatherTransitions.cs" />
+    <Compile Include="Program.cs" />
+    <ProjectReference Include="..\TSDynamicWeatherEffects.csproj" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(TaleSpireManagedDir)/UnityEngine.CoreModule.dll" Private="true" />
+    <Reference Include="UnityEngine.SharedInternalsModule" HintPath="$(TaleSpireManagedDir)/UnityEngine.SharedInternalsModule.dll" Private="true" />
   </ItemGroup>
 </Project>

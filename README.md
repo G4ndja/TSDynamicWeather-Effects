@@ -1,53 +1,58 @@
 # TSDynamicWeather-Effects
 
-Неофициальный мод для TaleSpire. Добавляет дождь и снег на открытой доске. Погоду выбирает каждый игрок для своего экрана.
+Lightweight client-side **Rain** and **Snow** weather mod for **TaleSpire** (BepInEx 5).  
+Лёгкий клиентский мод динамической погоды (**дождь** и **снег**) для **TaleSpire** на базе BepInEx 5.
 
-## Установка
+---
 
-1. Выбери профиль TaleSpire в Gale и установи [BepInExPack для TaleSpire](https://thunderstore.io/c/talespire/p/bbepisTaleSpire/BepInExPack/).
-2. Скачай ZIP **TSDynamicWeatherEffects** из [Releases](https://github.com/G4ndja/TSDynamicWeather-Effects/releases) и импортируй его в Gale как локальный мод.
-3. Запусти игру через Gale, зайди на доску и нажми **левый Ctrl + F10**. Выбери **Дождь** или **Снег** и интенсивность. Кнопка **Выкл.** убирает осадки.
+## English
 
-При первом запуске погода выключена. Выбор сохраняется локально между запусками. Горячую клавишу можно изменить в секции `Controls` файла `BepInEx/config/com.g4ndja.talespire.dynamicweather.cfg`.
+### Features
+- **Rain & Snow with Wind Presets**: Choose `Light`, `Moderate`, or `Heavy` precipitation paired with `Calm`, `Breeze`, or `Gale` wind. Weather crossfades smoothly or can be applied immediately from the menu.
+- **Roof & Board-Cut Shelter**: Precipitation, indoor sound, and surface wetness respect roofs, ceilings, and TaleSpire's active cut/hide volumes — rooms stay dry even when roofs are sliced away.
+- **Wet Surfaces, Puddles & Ripples**: Exposed outdoor tiles darken naturally and form Perlin-noise puddles with animated raindrop ripples and ground splashes without darkening transparent VFX or miniatures.
+- **Camera Lens Droplets**: Subtle refractive droplets form and slide on the lens outdoors and fade away under cover.
+- **Overcast Sky & Native Rain Audio**: Softens harsh sunlight and shadows during rain/snow and plays TaleSpire's built-in rain ambience with an independent volume slider.
 
-## Рендер
+### Controls
+- **`Left Ctrl + F10`** — Open / close the **Dynamic Weather** window on a board (`Esc` closes it).
+- Settings are saved locally in `BepInEx/config/com.g4ndja.talespire.dynamicweather.cfg`.
 
-Встроенная Unity Particle System обслуживает область перед камерой. Капли вытягиваются вдоль скорости, снежинки медленно падают с боковым сносом. Дождь и снег используют отдельные эмиттеры, чтобы при смене режима оба эффекта могли затухать и нарастать одновременно. При смене доски старые частицы очищаются.
+### Installation & Build
+1. Install [BepInExPack for TaleSpire](https://thunderstore.io/c/talespire/p/bbepisTaleSpire/BepInExPack/) in **Gale** (or **r2modman**).
+2. Download the latest `.zip` from [Releases](https://github.com/G4ndja/TSDynamicWeather-Effects/releases) and import it as a local mod.
+3. Build from source and auto-import into Gale:
+   ```powershell
+   .\build.ps1 -ProfileName "ModDevMain"
+   ```
 
-| Интенсивность | Дождь, частиц/с | Снег, частиц/с |
-| --- | ---: | ---: |
-| Слабая | 180 | 40 |
-| Средняя | 420 | 114 |
-| Сильная | 800 | 216 |
+### Credits & License
+Built-in modding flag (`AppStateManager.UsingCodeInjection`) and `"Installed Mods:"` login screen registration are adapted from [SetInjectionFlag](https://github.com/TaleSpire-Modding/SetInjectionFlag) (`Barry Coding`, `HolloFox`, MIT). Full notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).  
+Licensed under the **[MIT License](LICENSE)**.
 
-При входе на доску мод сразу применяет сохранённую погоду. Включение, выключение и смена режима или интенсивности через меню занимают 20 секунд. Вместе меняются осадки, пасмурное освещение, звук, намокание и капли на экране. Лужи растут и высыхают за 60 секунд. Новый выбор во время перехода подхватывает текущий эффект.
+---
 
-Осадки отсеиваются внутри активного среза TaleSpire и ниже перекрытий. Скрытые срезом крыши продолжают укрывать помещение. Высота перекрытия берётся из физической геометрии тайлов и объектов. Результат кэшируется по ячейкам размером в полтайла с бюджетом до 64 проверок на кадр.
+## Русский
 
-Дождь приглушает солнце и фоновый свет, уменьшает контраст теней и насыщенность фонового освещения. Сила эффекта зависит от пресета. При выключении дождя восстанавливается текущее освещение доски.
+### Возможности
+- **Дождь, снег и ветер**: три уровня интенсивности (`Light`, `Moderate`, `Heavy`) и три режима ветра (`Calm`, `Breeze`, `Gale`) с плавной сменой погоды и кнопкой мгновенного применения.
+- **Учёт крыш и среза доски**: осадки, намокание и звук учитывают перекрытия и активный срез TaleSpire — помещения остаются сухими даже со скрытой крышей.
+- **Намокание, лужи и круги на воде**: открытые тайлы темнеют и покрываются процедурными лужами с капельной рябью и брызгами без затемнения прозрачных эффектов и миниатюр.
+- **Капли на объективе**: лёгкие преломляющие капли появляются на камере под открытым небом и исчезают под укрытием.
+- **Пасмурный свет и штатный звук дождя**: мягкое приглушение солнца и теней в непогоду и воспроизведение встроенного аудио дождя из игры с отдельным ползунком громкости.
 
-Дождь воспроизводит звук `Rain, Medium` из установленной игры. Если игра предоставляет отдельный звук для слабого или сильного дождя, соответствующий пресет использует его. Громкость зависит от пресета и настройки **Ambient**. Когда доска уже воспроизводит дождевой фон, мод использует её звук.
+### Управление
+- **`Left Ctrl + F10`** — открыть / закрыть окно **Dynamic Weather** на доске (`Esc` закрывает окно).
+- Настройки сохраняются локально в `BepInEx/config/com.g4ndja.talespire.dynamicweather.cfg`.
 
-Шейдер сверяет высоту видимой поверхности с открытой геометрией доски в области 48 × 48 тайлов. Поэтому пол под крышей и поверхности миниатюр выше геометрии остаются сухими. Лужи на открытых горизонтальных тайлах используют шум Перлина в координатах доски. Намокание и лужи рисуются до прозрачных объектов, а капли на экране после них. Под укрытием пропадают капли на экране и стихает звук дождя.
+### Установка и сборка
+1. Установите [BepInExPack для TaleSpire](https://thunderstore.io/c/talespire/p/bbepisTaleSpire/BepInExPack/) в **Gale** (или **r2modman**).
+2. Скачайте свежий `.zip` из [Releases](https://github.com/G4ndja/TSDynamicWeather-Effects/releases) и импортируйте его как локальный мод.
+3. Сборка из исходников с автоустановкой в профиль Gale:
+   ```powershell
+   .\build.ps1 -ProfileName "ModDevMain"
+   ```
 
-В Forward намокание и лужи используют текстуру глубины, если камера уже её формирует. Капли на экране работают при любом режиме глубины.
-
-Экранные капли появляются в случайных точках, ненадолго задерживаются и медленно сползают. Их частота зависит от силы дождя. Преломление и блики рисуются небольшими участками вокруг капель после постобработки камеры. В кадрах с видимыми каплями фон копируется в разрешении камеры. В меню дождя можно отдельно отключить намокание и экранные капли, чтобы сравнить их вклад в изображение.
-
-Размер доски не влияет на бюджет осадков. Эффект использует один материал, процедурную текстуру и переиспользуемый буфер частиц. Столкновения движка для самих частиц и отбрасывание теней частицами отключены.
-
-## Сборка
-
-Требуются .NET SDK, установленная TaleSpire и локальный профиль BepInEx 5. В PowerShell запусти:
-
-```powershell
-./build.ps1 -TaleSpireManagedDir '<TaleSpire>/TaleSpire_Data/Managed' -GaleProfileDir '<профиль Gale>'
-```
-
-ZIP появляется в `dist/`. Скрипт проверяет пути к игре и BepInEx, а также совпадение версий в манифесте, проекте и атрибуте плагина. Если профиль не указан, скрипт ищет установленный BepInEx в `Default` и `ModDevMain`.
-
-Шейдер собран для Windows. После правки `shader/WeatherSurface.shader` передай `-RebuildShader`. Скрипт подбирает Unity той же версии, что и установленная игра. Если редактор находится вне каталога Unity Hub, передай путь к нему через `-UnityExe`.
-
-Проверки переходов и распознавания названий аудиодорожек запускаются командой `dotnet run --project tests/Weather.Tests.csproj`.
-
-Эффекты, шейдер, процедурные текстуры и иконка созданы для этого проекта. Мод загружает штатное аудио из каталога установленной игры. Игровые и Unity DLL поставляются с игрой, BepInEx устанавливается отдельно. [Позиция Bouncyrock о неофициальных модах](https://bouncyrock.com/news/articles/a-comment-on-a-recent-issue-in-the-modding-community)
+### Благодарности и лицензия
+Встроенная установка флага моддинга (`AppStateManager.UsingCodeInjection`) и отображение в списке `"Installed Mods:"` на экране входа реализованы по мотивам плагина [SetInjectionFlag](https://github.com/TaleSpire-Modding/SetInjectionFlag) (`Barry Coding`, `HolloFox`, MIT). Подробности в [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).  
+Проект распространяется под лицензией **[MIT](LICENSE)**.

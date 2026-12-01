@@ -47,6 +47,26 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                 return mul(_WeatherCameraToWorld, float4(view.xyz / view.w, 1.0)).xyz;
             }
 
+            float3 HashCell(float2 cell)
+            {
+                float3 seed = frac(cell.xyx * float3(0.1031, 0.1030, 0.0973));
+                seed += dot(seed, seed.yxz + 33.33);
+                return frac((seed.xxy + seed.yzz) * seed.zyx);
+            }
+
+            float PuddleRipple(float2 uv, float time)
+            {
+                float2 cell = floor(uv);
+                float3 rnd = HashCell(cell);
+                float phase = frac(time * 0.85 + rnd.z);
+                float2 center = 0.22 + 0.56 * rnd.xy;
+                float dist = length(frac(uv) - center);
+                float radius = phase * 0.44;
+                float ring = 1.0 - smoothstep(0.0, 0.052, abs(dist - radius));
+                float fade = 1.0 - phase;
+                return ring * fade * fade;
+            }
+
             half4 SurfaceFragment(Varyings input) : SV_Target
             {
                 half4 scene = tex2D(_MainTex, input.colorUv);
@@ -59,29 +79,49 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
 
                 float3 world = WorldPosition(input.depthUv, depth);
                 float3 crossNormal = cross(ddx(world), ddy(world));
+                if (!hasSurface) return scene;
+
+                float2 region = (world.xz - _WeatherRegion.xy) * _WeatherRegion.w;
+                if (_WeatherRegion.w <= 0.0 || any(region < 0.0) || any(region >= 1.0))
+                    return scene;
+
                 float3 normal = crossNormal * rsqrt(max(dot(crossNormal, crossNormal), 1e-16));
                 float3 view = normalize(_WorldSpaceCameraPos.xyz - world);
                 normal *= dot(normal, view) < 0.0 ? -1.0 : 1.0;
-                float2 region = (world.xz - _WeatherRegion.xy) * _WeatherRegion.w;
-                if (hasSurface && _WeatherRegion.w > 0.0 && all(region >= 0.0) && all(region < 1.0))
+
+                float2 edge = min(region, 1.0 - region);
+                float borderFade = saturate(min(edge.x, edge.y) * 16.0);
+                float2 heights = tex2Dlod(_WeatherCover, float4(region, 0.0, 0.0)).rg;
+
+                // Match visible geometry to the exposed collision surface in this board cell.
+                // Lower floors and geometry above the known surface (such as minis) stay dry.
+                float exposed = (1.0 - smoothstep(0.14, 0.34, abs(world.y - heights.x))) * borderFade;
+                float wet = _WeatherParams.x * exposed;
+                float grazing = 1.0 - saturate(dot(normal, view));
+                float sheen = grazing * grazing;
+                const float3 skyTint = float3(0.54, 0.65, 0.77);
+                scene.rgb = scene.rgb * (1.0 - 0.18 * wet) + skyTint * (0.034 * wet * sheen);
+
+                if (_WeatherPuddles > 0.0)
                 {
-                    float2 heights = tex2D(_WeatherCover, region).rg;
-                    // Match visible geometry to the exposed collision surface in this board cell.
-                    // Lower floors and geometry above the known surface (such as minis) stay dry.
-                    float exposed = 1.0 - smoothstep(0.12, 0.30, abs(world.y - heights.x));
-                    float wet = _WeatherParams.x * exposed;
-                    float grazing = 1.0 - saturate(dot(normal, view));
-                    float sheen = grazing * grazing;
-                    const float3 skyTint = float3(0.54, 0.65, 0.77);
-                    scene.rgb = scene.rgb * (1.0 - 0.18 * wet) + skyTint * (0.032 * wet * sheen);
-                    if (_WeatherPuddles > 0.0 && normal.y > 0.79)
+                    float perlin = tex2D(_WeatherNoise, world.xz * 0.065).r;
+                    if (normal.y > 0.79)
                     {
-                        float exposedTile = 1.0 - smoothstep(0.09, 0.23, abs(world.y - heights.y));
-                        float perlin = tex2D(_WeatherNoise, world.xz * 0.065).r;
+                        float exposedTile = (1.0 - smoothstep(0.09, 0.23, abs(world.y - heights.y))) * borderFade;
                         float pool = smoothstep(0.55 - 0.12 * _WeatherPuddles, 0.64 - 0.12 * _WeatherPuddles, perlin)
                             * smoothstep(0.79, 0.94, normal.y) * exposedTile * _WeatherPuddles;
-                        half3 poolColor = scene.rgb * 0.62 + skyTint * (0.065 + 0.20 * sheen);
-                        scene.rgb = lerp(scene.rgb, poolColor, pool);
+                        if (pool > 0.001)
+                        {
+                            float ripple = 0.0;
+                            if (_WeatherParams.y > 0.01)
+                            {
+                                ripple = PuddleRipple(world.xz * 2.25, _WeatherParams.z)
+                                       + 0.72 * PuddleRipple(world.xz * 3.15 + float2(11.3, 7.7), _WeatherParams.z * 1.18 + 0.37);
+                                ripple *= _WeatherParams.y;
+                            }
+                            half3 poolColor = scene.rgb * 0.62 + skyTint * (0.065 + 0.20 * sheen + 0.15 * ripple);
+                            scene.rgb = lerp(scene.rgb, poolColor, pool);
+                        }
                     }
                 }
 

@@ -1,11 +1,13 @@
+using System;
 using Bounce.TaleSpire.AssetManagement;
 using TaleSpire.ContentManagement;
 using Unity.Collections;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace TSDynamicWeatherEffects
 {
-    internal sealed class RainAudio
+    internal sealed class RainAudio : IDisposable
     {
         private struct Track
         {
@@ -39,9 +41,13 @@ namespace TSDynamicWeatherEffects
             return source;
         }
 
-        public void Update(in WeatherFrame frame, int nextTier, bool sheltered)
+        public void Update(in WeatherFrame frame, int nextTier, bool sheltered, float userVolume)
         {
-            if (!AssetDb.HasInstance || !AtmosphereManager.HasInstance) { Stop(); return; }
+            if (userVolume <= 0.001f || !AssetDb.HasInstance || !AtmosphereManager.HasInstance)
+            {
+                Stop();
+                return;
+            }
             if (!_tracks[1].Found && Time.unscaledTime >= _retry)
             {
                 _retry = Time.unscaledTime + 4f;
@@ -67,7 +73,8 @@ namespace TSDynamicWeatherEffects
                 volumes[i] = 0f;
                 if (nextTier == i) nextTier = 1;
             }
-            float volumeScale = Mathf.Clamp01(atmosphere.AmbientVolume) * (sheltered ? 0.32f : 1f);
+            float baseAmbient = atmosphere.AmbientVolume < 0f ? 0.25f : Mathf.Clamp01(atmosphere.AmbientVolume);
+            float volumeScale = Mathf.Clamp01(baseAmbient * Mathf.Clamp(userVolume, 0f, 1.5f)) * (sheltered ? 0.32f : 1f);
             for (int i = 0; i < _tracks.Length; i++)
             {
                 if (_tracks[i].Found)
@@ -168,6 +175,19 @@ namespace TSDynamicWeatherEffects
             }
             if (track.Fetch.IsCreated) ContentManager.AbandonFetch(ref track.Fetch);
             track.Fetch = default;
+        }
+
+        public void Dispose()
+        {
+            Stop();
+            for (int i = 0; i < _tracks.Length; i++)
+            {
+                if (_tracks[i].Source != null)
+                {
+                    Object.Destroy(_tracks[i].Source);
+                    _tracks[i].Source = null;
+                }
+            }
         }
     }
 }

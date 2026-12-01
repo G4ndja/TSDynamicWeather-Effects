@@ -4,21 +4,23 @@
     <LangVersion>9.0</LangVersion>
     <AssemblyName>TSDynamicWeatherEffects</AssemblyName>
     <RootNamespace>TSDynamicWeatherEffects</RootNamespace>
-    <Version>0.4.7</Version>
+    <Version>0.5.0</Version>
     <DebugType>none</DebugType>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);MSB3277</MSBuildWarningsAsMessages>
     <TaleSpireManagedDir Condition="'$(TaleSpireManagedDir)' == ''">$(MSBuildProgramFiles32)\Steam\steamapps\common\TaleSpire\TaleSpire_Data\Managed</TaleSpireManagedDir>
-    <GaleProfileDir Condition="'$(GaleProfileDir)' == ''">$(APPDATA)\com.kesomannen.gale\talespire\profiles\Default</GaleProfileDir>
+    <GaleProfileDir Condition="'$(GaleProfileDir)' == ''">$(APPDATA)\com.kesomannen.gale\talespire\profiles\ModDevMain</GaleProfileDir>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="src/**/*.cs" />
     <Reference Include="BepInEx" HintPath="$(GaleProfileDir)/BepInEx/core/BepInEx.dll" Private="false" />
-    <GameReference Include="Bouncyrock.TaleSpire.Runtime;Bouncyrock.TaleSpire.CommonTypes;Bouncyrock.TaleSpire.Homeless.Runtime;Bouncyrock.TaleSpire.BounceTools.Runtime;Bouncyrock.BouncePackage.Runtime;Bouncyrock.TaleSpire.3rdParty.Runtime;BounceCore;UnityEngine;UnityEngine.CoreModule;UnityEngine.ParticleSystemModule;UnityEngine.IMGUIModule;UnityEngine.InputLegacyModule" />
+    <GameReference Include="Bouncyrock.TaleSpire.Runtime;Bouncyrock.TaleSpire.CommonTypes;Bouncyrock.TaleSpire.Homeless.Runtime;Bouncyrock.TaleSpire.BounceTools.Runtime;Bouncyrock.BouncePackage.Runtime;Bouncyrock.TaleSpire.3rdParty.Runtime;BounceCore;UnityEngine;UnityEngine.CoreModule;UnityEngine.ParticleSystemModule;UnityEngine.IMGUIModule;UnityEngine.InputLegacyModule;UnityEngine.TextRenderingModule;UnityEngine.UI;Unity.TextMeshPro" />
     <Reference Include="@(GameReference)" HintPath="$(TaleSpireManagedDir)/%(Identity).dll" Private="false" />
     <Reference Include="Bouncyrock.BouncePhysics.Runtime" HintPath="$(TaleSpireManagedDir)/Bouncyrock.BouncePhysics.Runtime.dll" Private="false" />
     <Reference Include="Unity.Mathematics" HintPath="$(TaleSpireManagedDir)/Unity.Mathematics.dll" Private="false" />
     <WeatherReference Include="Bouncyrock.TaleSpire.AssetManagement;Bouncyrock.BouncePackage.TaleSpire.Runtime;Unity.Collections;UnityEngine.AudioModule;UnityEngine.AssetBundleModule" />
     <Reference Include="@(WeatherReference)" HintPath="$(TaleSpireManagedDir)/%(Identity).dll" Private="false" />
     <EmbeddedResource Include="shader/tsweather.bundle" LogicalName="TSDynamicWeather.Shader" />
+    <InternalsVisibleTo Include="Weather.Tests" />
   </ItemGroup>
 </Project>
