@@ -97,7 +97,7 @@ namespace TSDynamicWeatherEffects
             _ripples = drawRipples ? rainStrength : 0f;
             _puddles = puddles;
             if (_camera == null) _openSky = sheltered ? 0f : 1f;
-            _openSky = Mathf.MoveTowards(_openSky, sheltered ? 0f : 1f, Time.unscaledDeltaTime * 2.2f);
+            _openSky = Mathf.MoveTowards(_openSky, sheltered ? 0f : 1f, Time.unscaledDeltaTime * 0.9f);
             if (_camera != camera || _surfaceHdr != camera.allowHDR)
             {
                 Detach();
@@ -111,8 +111,8 @@ namespace TSDynamicWeatherEffects
             bool needsSurface = drawWetSurfaces && hasDepth && _coverage.Texture != null && (rainStrength > 0f || puddles > 0f);
             if (needsSurface) _coverage.Update(focus, sampleSurface);
             SetPass(SurfaceEvent, _surfaces, needsSurface, ref _surfaceAttached);
-            bool visibleDrops = _screenDrops.Update(Time.unscaledDeltaTime,
-                drawDrops ? rainStrength * _openSky : 0f, Mathf.Max(0.01f, camera.aspect));
+            float spawnDrops = (drawDrops && !sheltered) ? rainStrength * _openSky : 0f;
+            bool visibleDrops = _screenDrops.Update(Time.unscaledDeltaTime, spawnDrops, Mathf.Max(0.01f, camera.aspect));
             if (visibleDrops) PrepareDropsPass(camera);
             SetPass(DropsEvent, _droplets, visibleDrops, ref _dropsAttached);
         }
@@ -186,7 +186,7 @@ namespace TSDynamicWeatherEffects
         {
             Detach();
             _coverage.Clear();
-            _screenDrops.Reset();
+            _screenDrops.ClearImmediate();
             _wetness = _ripples = _puddles = _openSky = 0f;
         }
 

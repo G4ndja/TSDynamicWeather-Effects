@@ -1,6 +1,6 @@
 {
   "name": "TSDynamicWeatherEffects",
-  "version_number": "0.6.0",
+  "version_number": "0.6.1",
   "website_url": "https://github.com/G4ndja/TSDynamicWeather-Effects",
   "description": "GM-controlled multiplayer rain and snow for TaleSpire with Photon sync, wind presets, ground splashes, anti-aliased Perlin puddles, lens droplets, overcast sky, and native rain audio.",
   "dependencies": ["bbepisTaleSpire-BepInExPack-5.4.22"]

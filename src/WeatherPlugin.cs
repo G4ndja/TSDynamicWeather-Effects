@@ -12,7 +12,7 @@ namespace TSDynamicWeatherEffects
     {
         public const string PluginGuid = "com.g4ndja.talespire.dynamicweather";
         public const string PluginName = "TSDynamicWeatherEffects";
-        public const string PluginVersion = "0.6.0";
+        public const string PluginVersion = "0.6.1";
 
         private ConfigEntry<KeyboardShortcut> _shortcut;
         private ConfigEntry<float> _rainVolume;

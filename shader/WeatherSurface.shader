@@ -233,33 +233,40 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
             half4 DropsFragment(DropVaryings input) : SV_Target
             {
                 float2 p = input.shape.xy;
-                p.x *= 1.05 + 0.26 * p.y;
+                p.x *= 1.05 + 0.22 * p.y;
                 float domeSquared = 1.0 - dot(p, p);
                 clip(domeSquared);
                 float height = sqrt(saturate(domeSquared));
                 float3 normal = float3(p, height);
+                float facing = 1.0 - height;
 
-                // Stronger convex water-bead magnification so droplets clearly bend the scene behind them.
-                float2 bend = -normal.xy * input.shape.z * (1.42 * height);
+                // Pure transparent water bead: no milky interior tint or dimming — clarity comes from
+                // clean convex refraction (stronger near the curved meniscus rim) plus a tiny specular pinpoint.
+                float lensCurve = 0.45 + 1.15 * facing * facing;
+                float2 bend = -normal.xy * input.shape.z * (1.55 * lensCurve);
                 bend.x *= _WeatherDropInvAspect;
                 bend.y *= _ProjectionParams.x;
                 #if UNITY_UV_STARTS_AT_TOP
                 bend.y = -bend.y;
                 #endif
-                half3 background = tex2D(_TSWeatherDropsCopy, saturate(input.sceneUv + bend)).rgb;
+                half3 refracted = tex2D(_TSWeatherDropsCopy, saturate(input.sceneUv + bend)).rgb;
 
-                half facing = 1.0 - height;
-                half rim = facing * facing;
-                half glint = saturate(dot(normal, float3(-0.34, 0.48, 0.81)));
-                glint *= glint; glint *= glint; glint *= glint; // pow 8: crisp visible highlight
-                half caustic = saturate(dot(normal, float3(0.28, -0.52, 0.81)));
-                caustic *= caustic; caustic *= caustic;
-                half upperRim = rim * saturate(0.28 + normal.y * 0.72);
-                half lowerRim = rim * saturate(-normal.y);
-                half3 tint = half3(0.76, 0.86, 0.97);
-                half3 color = background * (0.92 - 0.30 * lowerRim)
-                            + tint * (0.20 * upperRim + 0.14 * caustic + 0.82 * glint);
-                float edge = saturate(domeSquared / max(fwidth(domeSquared), 0.035));
+                // Scale crisp rim/pinpoint glint subtly with scene brightness so dark shadows never turn grey/matte.
+                half sceneLuma = saturate(dot(refracted, half3(0.299, 0.587, 0.114)));
+                half lightScale = 0.22 + 0.78 * sceneLuma;
+
+                half spec = saturate(dot(normal, float3(-0.34, 0.48, 0.81)));
+                spec *= spec; spec *= spec; spec *= spec; // pow 8
+                spec *= spec; spec *= spec;               // pow 32: tiny sharp pinpoint, zero matte wash
+
+                half thinRim = facing * facing;
+                thinRim = thinRim * thinRim * facing;     // pow 5: hairline outer water meniscus only
+                half lowerShadow = thinRim * saturate(-normal.y) * 0.22;
+                half upperEdge = thinRim * saturate(0.25 + normal.y * 0.75) * 0.16;
+
+                half3 glintColor = half3(0.86, 0.93, 1.0) * lightScale;
+                half3 color = refracted * (1.0 - lowerShadow) + glintColor * (upperEdge + 0.75 * spec);
+                float edge = saturate(domeSquared / max(fwidth(domeSquared), 0.04));
                 return half4(color, edge * input.shape.w);
             }
             ENDCG

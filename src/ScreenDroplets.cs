@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
@@ -7,17 +8,19 @@ namespace TSDynamicWeatherEffects
 {
     internal sealed class ScreenDroplets : IDisposable
     {
-        private const int Capacity = 28;
-        private const float VisibleRain = 0.002f;
+        private const int Capacity = 22;
+        private const float SpawnThreshold = 0.005f;
         private readonly System.Random _random;
         private readonly Drop[] _drops = new Drop[Capacity];
         private readonly Vector3[] _vertices = new Vector3[Capacity * 4];
         private readonly Vector4[] _shape = new Vector4[Capacity * 4];
         private int _count;
         private int _meshCount;
-        private float _untilSpawn = 0.18f;
+        private float _untilSpawn = 0.22f;
+        private float _presence;
 
-        public Mesh Mesh { get; }
+        public Mesh Mesh { get; private set; }
+        public int ActiveCount => _count;
 
         private struct Drop
         {
@@ -25,9 +28,15 @@ namespace TSDynamicWeatherEffects
             public float Age, Life, Radius, Stretch, Hold, Speed, Drift, WobblePhase;
         }
 
-        public ScreenDroplets(System.Random random = null)
+        public ScreenDroplets(System.Random random = null, bool createMesh = true)
         {
             _random = random ?? new System.Random();
+            if (createMesh) InitMesh();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void InitMesh()
+        {
             Mesh = new Mesh { name = "TaleSpire screen droplets", hideFlags = HideFlags.DontSave };
             Mesh.MarkDynamic();
             Mesh.bounds = new Bounds(Vector3.zero, new Vector3(2f, 2f, 1f));
@@ -50,20 +59,37 @@ namespace TSDynamicWeatherEffects
             SetVisibleCount(0);
         }
 
-        public bool Update(float seconds, float rain, float aspect)
+        public bool Update(float seconds, float spawnRain, float aspect)
         {
-            if (rain <= VisibleRain)
+            bool spawning = spawnRain > SpawnThreshold;
+            float targetPresence = spawning ? Mathf.Clamp01(Mathf.Sqrt(spawnRain)) : 0f;
+            // Fade in briskly outdoors; fade out gently (~2.4s) when entering shelter or turning off droplets.
+            float fadeSpeed = targetPresence > _presence ? 1.8f : 0.42f;
+            _presence = Mathf.MoveTowards(_presence, targetPresence, seconds * fadeSpeed);
+
+            if (!spawning && (_count == 0 || _presence <= 0.001f))
             {
-                Reset();
+                ClearImmediate();
                 return false;
             }
 
+            if (spawning)
+            {
+                _untilSpawn -= seconds * Mathf.Lerp(0.45f, 1.15f, Mathf.Clamp01(spawnRain));
+                while (_untilSpawn <= 0f)
+                {
+                    if (_count < Capacity) _drops[_count++] = NewDrop();
+                    _untilSpawn += Range(0.28f, 0.62f);
+                }
+            }
+
             int visible = 0;
-            float rainOpacity = Mathf.Clamp01(0.42f + 0.58f * Mathf.Sqrt(rain));
+            // Evaporate existing drops slightly faster when under shelter so they dry naturally.
+            float ageRate = spawning ? 1f : 1.55f;
             for (int i = 0; i < _count;)
             {
                 ref Drop drop = ref _drops[i];
-                drop.Age += seconds;
+                drop.Age += seconds * ageRate;
                 if (drop.Age >= drop.Life)
                 {
                     _drops[i] = _drops[--_count];
@@ -71,40 +97,46 @@ namespace TSDynamicWeatherEffects
                 }
 
                 float slide = Mathf.Max(0f, drop.Age - drop.Hold);
-                float travel = slide * (0.40f + 0.60f * Mathf.Clamp01(slide / 2.2f));
-                float wobble = slide > 0f ? Mathf.Sin(slide * 5.2f + drop.WobblePhase) * 0.0022f : 0f;
+                float travel = slide * (0.38f + 0.62f * Mathf.Clamp01(slide / 2.2f));
+                float wobble = slide > 0f ? Mathf.Sin(slide * 5.0f + drop.WobblePhase) * 0.0011f : 0f;
                 var center = drop.Origin + new Vector2(slide * drop.Drift + wobble, -travel * drop.Speed);
-                float grow = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(drop.Age / 0.24f));
-                float disappear = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((drop.Life - drop.Age) / 0.90f));
-                float opacity = rainOpacity * grow * disappear;
-                if (opacity > 0.002f && center.y > -0.06f)
+                float grow = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(drop.Age / 0.25f));
+                float disappear = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((drop.Life - drop.Age) / 1.10f));
+                float opacity = _presence * grow * disappear;
+                if (opacity > 0.002f && center.y > -0.04f)
                 {
-                    float dynamicStretch = drop.Stretch + 0.30f * Mathf.Clamp01(slide / 1.8f);
-                    WriteQuad(visible++, center, drop.Radius * Mathf.Lerp(0.76f, 1f, grow),
+                    float dynamicStretch = drop.Stretch + 0.16f * Mathf.Clamp01(slide / 2.0f);
+                    WriteQuad(visible++, center, drop.Radius * Mathf.Lerp(0.78f, 1f, grow),
                         dynamicStretch, opacity, aspect);
                 }
                 i++;
             }
 
-            _untilSpawn -= seconds * Mathf.Lerp(0.55f, 1.35f, Mathf.Clamp01(rain));
-            while (_untilSpawn <= 0f)
+            if (visible > 0 && !ReferenceEquals(Mesh, null))
             {
-                if (_count < Capacity) _drops[_count++] = NewDrop();
-                _untilSpawn += Range(0.24f, 0.52f);
-            }
-            if (visible > 0)
-            {
-                // Keep buffer sizes fixed so existing indices remain valid while updating channels.
-                Mesh.SetVertices(_vertices, 0, _vertices.Length, MeshUpdateFlags.DontRecalculateBounds);
-                Mesh.SetUVs(0, _shape, 0, _shape.Length, MeshUpdateFlags.DontRecalculateBounds);
+                UploadMeshChannels();
             }
             SetVisibleCount(visible);
             return visible > 0;
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void UploadMeshChannels()
+        {
+            // Keep buffer sizes fixed so existing indices remain valid while updating channels.
+            Mesh.SetVertices(_vertices, 0, _vertices.Length, MeshUpdateFlags.DontRecalculateBounds);
+            Mesh.SetUVs(0, _shape, 0, _shape.Length, MeshUpdateFlags.DontRecalculateBounds);
+        }
+
         private void SetVisibleCount(int count)
         {
-            if (_meshCount == count) return;
+            if (_meshCount == count || ReferenceEquals(Mesh, null)) return;
+            ApplySubMesh(count);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void ApplySubMesh(int count)
+        {
             var subMesh = new SubMeshDescriptor(0, count * 6)
             {
                 bounds = Mesh.bounds,
@@ -116,16 +148,16 @@ namespace TSDynamicWeatherEffects
 
         private Drop NewDrop()
         {
-            bool large = _random.NextDouble() < 0.32;
+            bool larger = _random.NextDouble() < 0.24;
             return new Drop
             {
-                Origin = new Vector2(Range(0.035f, 0.965f), Range(0.14f, 0.96f)),
-                Life = large ? Range(4.2f, 6.4f) : Range(3.2f, 5.2f),
-                Radius = large ? Range(0.019f, 0.029f) : Range(0.010f, 0.018f),
-                Stretch = large ? Range(1.08f, 1.42f) : Range(0.98f, 1.24f),
-                Hold = large ? Range(0.25f, 0.85f) : Range(0.45f, 1.35f),
-                Speed = large ? Range(0.022f, 0.048f) : Range(0.008f, 0.022f),
-                Drift = Range(-0.003f, 0.003f),
+                Origin = new Vector2(Range(0.04f, 0.96f), Range(0.14f, 0.95f)),
+                Life = larger ? Range(3.8f, 5.6f) : Range(2.8f, 4.6f),
+                Radius = larger ? Range(0.0072f, 0.0104f) : Range(0.0038f, 0.0068f),
+                Stretch = larger ? Range(1.04f, 1.24f) : Range(0.96f, 1.14f),
+                Hold = larger ? Range(0.35f, 0.95f) : Range(0.55f, 1.45f),
+                Speed = larger ? Range(0.016f, 0.034f) : Range(0.006f, 0.016f),
+                Drift = Range(-0.0018f, 0.0018f),
                 WobblePhase = Range(0f, Mathf.PI * 2f)
             };
         }
@@ -149,13 +181,17 @@ namespace TSDynamicWeatherEffects
             _shape[index] = new Vector4(x, y, size.y, opacity);
         }
 
-        public void Reset()
+        public void ClearImmediate()
         {
             _count = 0;
-            _untilSpawn = 0.18f;
+            _presence = 0f;
+            _untilSpawn = 0.22f;
             SetVisibleCount(0);
         }
 
-        public void Dispose() => Object.Destroy(Mesh);
+        public void Dispose()
+        {
+            if (Mesh != null) Object.Destroy(Mesh);
+        }
     }
 }

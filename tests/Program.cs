@@ -35,7 +35,8 @@ namespace Weather.Tests
             TestPrecipitationMaskAndSlice();
             TestWeatherPacketAndStore();
             TestMultiplayerGmPlayerSync();
-            Console.WriteLine("PASS transitions, tracks, login badge, shelter cache, packet codec, and GM Photon sync");
+            TestScreenDropletsIndoorFade();
+            Console.WriteLine("PASS transitions, tracks, login badge, shelter cache, packet codec, GM sync, and droplet fade");
         }
 
         private static void TestTransitions()
@@ -236,6 +237,30 @@ namespace Weather.Tests
             latePlayer.SetPhotonRoom(boardB, 4, localGm: false, gmList);
             Check(latePlayer.ActiveState == WeatherState.Default && !latePlayer.HasReceivedSync,
                 "Board switch must clear previous board's synced weather.");
+        }
+
+        private static void TestScreenDropletsIndoorFade()
+        {
+            var droplets = new ScreenDroplets(new System.Random(42), createMesh: false);
+            for (int i = 0; i < 120; i++)
+                droplets.Update(1f / 60f, spawnRain: 0.85f, aspect: 16f / 9f);
+
+            int outdoorCount = droplets.ActiveCount;
+            Check(outdoorCount > 0, "Droplets should accumulate while outdoors in rain.");
+
+            // Entering indoor shelter (spawnRain = 0): droplets must NOT vanish on the first frame.
+            bool stillVisible = droplets.Update(1f / 60f, spawnRain: 0f, aspect: 16f / 9f);
+            Check(stillVisible && droplets.ActiveCount > 0, "Droplets vanished abruptly upon entering shelter.");
+
+            // Still mid-fade at +1.0s indoors
+            for (int i = 0; i < 60; i++)
+                stillVisible = droplets.Update(1f / 60f, spawnRain: 0f, aspect: 16f / 9f);
+            Check(stillVisible, "Droplets faded out too quickly indoors.");
+
+            // Completely gone after ~3.0s indoors
+            for (int i = 0; i < 150; i++)
+                stillVisible = droplets.Update(1f / 60f, spawnRain: 0f, aspect: 16f / 9f);
+            Check(!stillVisible && droplets.ActiveCount == 0, "Droplets did not finish fading out indoors.");
         }
     }
 }
