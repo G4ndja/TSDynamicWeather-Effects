@@ -1,0 +1,25 @@
+[config]
+schemaVersion = "0.0.1"
+
+[package]
+namespace = "TSModding"
+name = "TSDynamicWeatherEffects"
+versionNumber = "0.6.2"
+description = "GM-controlled multiplayer rain and snow for TaleSpire with Photon sync, wind presets, ground splashes, anti-aliased Perlin puddles, lens droplets, overcast sky, and native rain audio."
+websiteUrl = "https://github.com/G4ndja/TSDynamicWeather-Effects"
+containsNsfwContent = false
+
+[package.dependencies]
+bbepisTaleSpire-BepInExPack = "5.4.22"
+
+[build]
+icon = "./package/icon.png"
+readme = "./README.md"
+outdir = "./dist"
+
+[publish]
+repository = "https://thunderstore.io"
+communities = ["talespire"]
+
+[publish.categories]
+talespire = ["networked", "tools", "effects"]
