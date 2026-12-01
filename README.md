@@ -1,5 +1,8 @@
 # TSDynamicWeather-Effects
 
+> **Vibecoded** mod for TaleSpire (built in **Google Antigravity**). Open-source under the MIT License.  
+> **Навайбкоженный** мод для TaleSpire (создан в **Google Antigravity**). Открытый код под лицензией MIT.
+
 GM-controlled multiplayer **Rain** and **Snow** weather mod for **TaleSpire** (BepInEx 5 + Photon).  
 Мод динамической погоды (**дождь** и **снег**) для **TaleSpire** с управлением от мастера и синхронизацией по сети (BepInEx 5 + Photon).
 
