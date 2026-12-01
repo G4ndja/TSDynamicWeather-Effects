@@ -13,27 +13,43 @@ namespace TSDynamicWeatherEffects
         private readonly CollisionFilter _tiles = BouncePhysicsLayers.GetQueryFilterByLayerNames("Tile", "TileHidden");
         private PhysicsEngine _engine;
         private Aabb _bounds;
+        private float _nextBoundsRefresh;
+        private bool _hasBounds;
+
+        public float MaxY => _bounds.Max.y;
+
+        public void Invalidate()
+        {
+            _hasBounds = false;
+            _nextBoundsRefresh = 0f;
+        }
 
         public bool BeginFrame()
         {
             if (!PhysicsEngine.TryGetDefaultEngine(out _engine) || !_engine.PhysicsWorld.IsCreated)
                 return false;
-            _bounds = _engine.PhysicsWorld.CollisionWorld.CalculateAabb();
+
+            float now = Time.unscaledTime;
+            if (!_hasBounds || now >= _nextBoundsRefresh)
+            {
+                _bounds = _engine.PhysicsWorld.CollisionWorld.CalculateAabb();
+                _nextBoundsRefresh = now + 0.5f;
+                _hasBounds = true;
+            }
             return true;
         }
 
         public float SampleRoof(float x, float z)
         {
-            // The cast covers the whole half-tile cell, including its corners.
-            const float radius = 0.36f;
-            if (_bounds.Max.y < _bounds.Min.y || x < _bounds.Min.x - radius || x > _bounds.Max.x + radius ||
-                z < _bounds.Min.z - radius || z > _bounds.Max.z + radius)
+            if (_bounds.Max.y < _bounds.Min.y || x < _bounds.Min.x || x > _bounds.Max.x ||
+                z < _bounds.Min.z || z > _bounds.Max.z)
                 return float.NegativeInfinity;
 
             var origin = new float3(x, _bounds.Max.y + 1f, z);
             float distance = origin.y - _bounds.Min.y + 1f;
-            return PhysicsEngine.SphereCast(origin, radius, new float3(0f, -1f, 0f),
-                out HitInfo hit, distance, false, _geometry, ref _engine.PhysicsWorld)
+            // Point raycast at 0.5m grid spacing (4 samples per 1x1 tile) avoids expensive convex SphereCast
+            // sweeps against high-poly tree/roof/crop meshes while still catching every tile and overhang.
+            return _engine.Raycast(origin, new float3(0f, -1f, 0f), out HitInfo hit, distance, _geometry)
                 ? hit.point.y : float.NegativeInfinity;
         }
 

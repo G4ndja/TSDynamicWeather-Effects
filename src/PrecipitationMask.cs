@@ -43,14 +43,21 @@ namespace TSDynamicWeatherEffects
         float SampleRoof(float x, float z);
     }
 
+    /// <summary>
+    /// Zero-allocation 4-way set-associative half-tile roof height cache (2048 sets x 4 ways = 8192 cells).
+    /// Prevents hash-collision thrashing when zoomed out over thousands of cells and skips sky particles
+    /// that are still above the tallest collider on the board.
+    /// </summary>
     internal sealed class PrecipitationMask
     {
         private const float CellSize = 0.5f;
         private const float InvCellSize = 1f / CellSize;
-        private const int SamplesPerFrame = 96;
-        private const int CacheSize = 8192;
-        private const int CacheMask = CacheSize - 1;
-        private const float RefreshSeconds = 0.45f;
+        private const int FillSamplesPerFrame = 24;
+        private const int TrickleRefreshPerFrame = 2;
+        private const int Ways = 4;
+        private const int SetCount = 2048;
+        private const int SetMask = SetCount - 1;
+        private const float RefreshSeconds = 6.0f;
 
         private struct Slot
         {
@@ -61,36 +68,90 @@ namespace TSDynamicWeatherEffects
         }
 
         private readonly IRoofSampler _sampler;
-        private readonly Slot[] _slots = new Slot[CacheSize];
+        private readonly Slot[] _slots = new Slot[SetCount * Ways];
         private float _time;
-        private int _budget;
+        private float _maxShelterY = float.PositiveInfinity;
+        private int _fillBudget;
         private int _refreshBudget;
 
         public PrecipitationMask(IRoofSampler sampler) => _sampler = sampler;
 
-        public void BeginFrame() => BeginFrame(Time.unscaledTime);
+        public void BeginFrame(float maxShelterY = float.PositiveInfinity) =>
+            BeginFrame(Time.unscaledTime, maxShelterY);
 
-        public void BeginFrame(float time)
+        public void BeginFrame(float time, float maxShelterY = float.PositiveInfinity)
         {
             _time = time;
-            _budget = SamplesPerFrame;
-            _refreshBudget = SamplesPerFrame / 4;
+            _maxShelterY = maxShelterY;
+            _fillBudget = FillSamplesPerFrame;
+            _refreshBudget = TrickleRefreshPerFrame;
         }
+
+        public static int ComputeSetOffset(int cx, int cz) =>
+            (((cx * 73856093) ^ (cz * 19349663)) & SetMask) * Ways;
 
         public bool TrySampleColumn(Vector3 position, out bool sheltered, out float roofHeight)
         {
+            // Particles flying in open sky above the board's highest collider cannot be under any roof.
+            if (position.y > _maxShelterY)
+            {
+                roofHeight = float.NegativeInfinity;
+                sheltered = false;
+                return true;
+            }
+
             int cx = Mathf.FloorToInt(position.x * InvCellSize);
             int cz = Mathf.FloorToInt(position.z * InvCellSize);
-            int index = ((cx * 73856093) ^ (cz * 19349663)) & CacheMask;
-            ref Slot slot = ref _slots[index];
-            bool known = slot.Valid && slot.X == cx && slot.Z == cz;
+            int baseIdx = ComputeSetOffset(cx, cz);
 
-            if (_budget > 0 && (!known || (slot.RefreshAt <= _time && _refreshBudget > 0)))
+            int hitIdx = -1;
+            int replaceIdx = baseIdx;
+            float oldestRefresh = float.PositiveInfinity;
+
+            for (int w = 0; w < Ways; w++)
             {
-                _budget--;
-                if (known) _refreshBudget--;
+                int idx = baseIdx + w;
+                ref Slot candidate = ref _slots[idx];
+                if (!candidate.Valid)
+                {
+                    if (oldestRefresh > float.NegativeInfinity)
+                    {
+                        replaceIdx = idx;
+                        oldestRefresh = float.NegativeInfinity;
+                    }
+                    continue;
+                }
+                if (candidate.X == cx && candidate.Z == cz)
+                {
+                    hitIdx = idx;
+                    break;
+                }
+                if (candidate.RefreshAt < oldestRefresh)
+                {
+                    oldestRefresh = candidate.RefreshAt;
+                    replaceIdx = idx;
+                }
+            }
+
+            if (hitIdx >= 0)
+            {
+                ref Slot slot = ref _slots[hitIdx];
+                if (slot.RefreshAt <= _time && _refreshBudget > 0)
+                {
+                    _refreshBudget--;
+                    slot.Height = _sampler.SampleRoof((cx + 0.5f) * CellSize, (cz + 0.5f) * CellSize);
+                    slot.RefreshAt = _time + RefreshSeconds;
+                }
+                roofHeight = slot.Height;
+                sheltered = position.y <= slot.Height;
+                return true;
+            }
+
+            if (_fillBudget > 0)
+            {
+                _fillBudget--;
                 float height = _sampler.SampleRoof((cx + 0.5f) * CellSize, (cz + 0.5f) * CellSize);
-                slot = new Slot
+                _slots[replaceIdx] = new Slot
                 {
                     X = cx,
                     Z = cz,
@@ -98,12 +159,14 @@ namespace TSDynamicWeatherEffects
                     RefreshAt = _time + RefreshSeconds,
                     Valid = true
                 };
-                known = true;
+                roofHeight = height;
+                sheltered = position.y <= height;
+                return true;
             }
 
-            roofHeight = known ? slot.Height : float.NegativeInfinity;
-            sheltered = known && position.y <= slot.Height;
-            return known;
+            roofHeight = float.NegativeInfinity;
+            sheltered = false;
+            return false;
         }
 
         public void Clear() => Array.Clear(_slots, 0, _slots.Length);

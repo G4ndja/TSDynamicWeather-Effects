@@ -4,7 +4,7 @@
     <LangVersion>9.0</LangVersion>
     <AssemblyName>TSDynamicWeatherEffects</AssemblyName>
     <RootNamespace>TSDynamicWeatherEffects</RootNamespace>
-    <Version>0.6.1</Version>
+    <Version>0.6.2</Version>
     <DebugType>none</DebugType>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);MSB3277</MSBuildWarningsAsMessages>

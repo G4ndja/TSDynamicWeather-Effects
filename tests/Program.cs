@@ -120,18 +120,45 @@ namespace Weather.Tests
         {
             var sampler = new FakeRoofSampler { Height = 4.5f };
             var mask = new PrecipitationMask(sampler);
-            mask.BeginFrame(10f);
+            mask.BeginFrame(10f, maxShelterY: 8f);
+
+            // Sky early-out: particles above maxShelterY never query physics or cache
+            Check(mask.TrySampleColumn(new Vector3(0.2f, 12f, 0.2f), out bool skySheltered, out _) && !skySheltered,
+                "Particle above maxShelterY must be exposed.");
+            Check(sampler.Calls == 0, "Sky particle above maxShelterY must not trigger SampleRoof.");
 
             Check(mask.TrySampleColumn(new Vector3(0.2f, 2f, 0.2f), out bool sheltered, out float roofHeight),
                 "First column sample should succeed within budget.");
             Check(sheltered && Near(roofHeight, 4.5f), "Point below roof must be sheltered and report roof height.");
             Check(mask.TrySampleColumn(new Vector3(0.3f, 6f, 0.3f), out bool aboveSheltered, out _) && !aboveSheltered,
                 "Point above roof in same cell must be exposed.");
-            Check(sampler.Calls == 1, "Same half-tile cell must hit flat cache.");
+            Check(sampler.Calls == 1, "Same half-tile cell must hit 4-way cache.");
 
+            // Verify 4 colliding cells sharing the exact same set index coexist without thrashing
+            mask.Clear();
+            sampler.Calls = 0;
+            mask.BeginFrame(20f, maxShelterY: 10f);
+            int baseSet = PrecipitationMask.ComputeSetOffset(0, 0);
+            for (int w = 0; w < 4; w++)
+            {
+                int cx = w * 2048; // (cx * prime) & 2047 == 0 for multiples of 2048
+                Check(PrecipitationMask.ComputeSetOffset(cx, 0) == baseSet, "Expected colliding set index.");
+                mask.TrySampleColumn(new Vector3(cx * 0.5f + 0.1f, 2f, 0.1f), out _, out _);
+            }
+            Check(sampler.Calls == 4, "Four colliding cells should populate all 4 ways.");
+            mask.BeginFrame(21f, maxShelterY: 10f);
+            for (int w = 0; w < 4; w++)
+            {
+                int cx = w * 2048;
+                mask.TrySampleColumn(new Vector3(cx * 0.5f + 0.1f, 2f, 0.1f), out bool s, out _);
+                Check(s, "Colliding cell in 4-way set lost its roof state.");
+            }
+            Check(sampler.Calls == 4, "4-way associative cache must not thrash on 4 colliding cells.");
+
+            // Refresh after 6.0s expiry
             sampler.Height = 1f;
-            mask.BeginFrame(10.6f);
-            Check(mask.TrySampleColumn(new Vector3(0.2f, 2f, 0.2f), out bool refreshedSheltered, out float refreshedHeight),
+            mask.BeginFrame(26.5f, maxShelterY: 10f);
+            Check(mask.TrySampleColumn(new Vector3(0.1f, 2f, 0.1f), out bool refreshedSheltered, out float refreshedHeight),
                 "Expired column should refresh.");
             Check(!refreshedSheltered && Near(refreshedHeight, 1f), "Refreshed roof height not applied.");
 

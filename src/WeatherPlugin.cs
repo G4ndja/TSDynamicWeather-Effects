@@ -12,7 +12,7 @@ namespace TSDynamicWeatherEffects
     {
         public const string PluginGuid = "com.g4ndja.talespire.dynamicweather";
         public const string PluginName = "TSDynamicWeatherEffects";
-        public const string PluginVersion = "0.6.1";
+        public const string PluginVersion = "0.6.2";
 
         private ConfigEntry<KeyboardShortcut> _shortcut;
         private ConfigEntry<float> _rainVolume;
@@ -140,7 +140,7 @@ namespace TSDynamicWeatherEffects
                     _precipitation = new PrecipitationMask(_shelter);
                 }
                 if (!_shelter.BeginFrame()) { StopWeather(); return; }
-                _precipitation.BeginFrame();
+                _precipitation.BeginFrame(_shelter.MaxY);
 
                 var slice = TaleSpireShelter.ReadSlice();
                 float height = CameraController.CameraPlaneHeight;
@@ -233,6 +233,7 @@ namespace TSDynamicWeatherEffects
             _lighting.Restore();
             StopRainOnly();
             _nextCoverCheck = 0f;
+            _shelter?.Invalidate();
             _rainEmitter?.Stop();
             _snowEmitter?.Stop();
             _precipitation?.Clear();

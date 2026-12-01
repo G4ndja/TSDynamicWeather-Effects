@@ -7,8 +7,9 @@ namespace TSDynamicWeatherEffects
 {
     internal sealed class WeatherEmitter : IDisposable
     {
-        private const int MaxSplashesPerFrame = 4;
+        private const int MaxSplashesPerTick = 4;
         private readonly WeatherKind _kind;
+        private readonly float _cullInterval;
         private readonly GameObject _host;
         private readonly ParticleSystem _particles;
         private readonly ParticleSystemRenderer _renderer;
@@ -26,6 +27,7 @@ namespace TSDynamicWeatherEffects
         private readonly Color32 _particleColor;
         private WindStrength _wind = (WindStrength)(-1);
         private float _rate = -1f;
+        private float _nextCullTime;
         private int _splashStride;
         private Camera _camera;
         private Vector3 _box;
@@ -35,6 +37,8 @@ namespace TSDynamicWeatherEffects
             _kind = kind;
             _mask = mask;
             bool rain = kind == WeatherKind.Rain;
+            // Throttle CPU particle readback/upload on high-refresh monitors (60 Hz for rain, 36 Hz for snow).
+            _cullInterval = rain ? (1f / 60f) : (1f / 36f);
             _lightRate = WeatherPresets.Rate(kind, Intensity.Light);
             _particleColor = rain ? new Color(0.76f, 0.87f, 1f, 0.72f) : new Color(0.95f, 0.98f, 1f, 0.94f);
             int layer = ResolveDefaultLayer();
@@ -87,7 +91,7 @@ namespace TSDynamicWeatherEffects
                 _material.mainTexture = _texture;
                 ConfigureRenderer(_renderer, _material);
 
-                _visibleParticles = new ParticleSystem.Particle[rain ? 1440 : 1150];
+                _visibleParticles = new ParticleSystem.Particle[rain ? 1200 : 960];
                 ConfigureEmitter(rain);
                 ApplyWind(WindStrength.Breeze);
 
@@ -158,7 +162,6 @@ namespace TSDynamicWeatherEffects
             for (int y = 0; y < height; y++)
             {
                 float v = (y + 0.5f) / height;
-                // Leading droplet head near v=0.22, smooth tapered tail toward v=1.0.
                 float head = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(v / 0.18f));
                 float tail = Mathf.Pow(Mathf.Clamp01((1f - v) / 0.82f), 1.35f);
                 float axial = head * tail;
@@ -277,6 +280,7 @@ namespace TSDynamicWeatherEffects
                 _splashHost.SetActive(false);
             }
             _camera = null;
+            _nextCullTime = 0f;
         }
 
         private void SyncCameraLayer(int cullingMask)
@@ -321,19 +325,23 @@ namespace TSDynamicWeatherEffects
             bool restart = _camera != camera;
             bool jumped = !restart && (travelSquared > height * height || Vector3.Dot(forward, emitter.forward) < 0.5f);
 
+            // At wide tactical zoom-out, gently reduce raw particle count while keeping full visual opacity.
+            float zoomOut = focus > 0f ? Mathf.InverseLerp(18f, 52f, focus) : 0f;
+            float effectiveRate = rate * Mathf.Lerp(1f, 0.70f, zoomOut);
+
             if (restart || jumped)
                 _particles.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
-            if (!_rate.Equals(rate))
+            if (Mathf.Abs(_rate - effectiveRate) > 0.25f)
             {
                 var emission = _particles.emission;
-                emission.rateOverTime = rate;
+                emission.rateOverTime = effectiveRate;
                 if (_material.HasProperty(_tintProperty))
                 {
                     Color tint = _baseTint;
                     tint.a *= Mathf.Clamp01(rate / _lightRate);
                     _material.SetColor(_tintProperty, tint);
                 }
-                _rate = rate;
+                _rate = effectiveRate;
             }
             if (restart || travelSquared > 0.000001f || emitter.rotation != view.rotation)
                 emitter.SetPositionAndRotation(center, view.rotation);
@@ -349,13 +357,23 @@ namespace TSDynamicWeatherEffects
             {
                 _host.SetActive(true);
                 _particles.Play(false);
+                _nextCullTime = 0f;
             }
-            if (_splashHost != null && _splashHost.activeSelf != spawnSplashes)
+
+            // Disable tiny ground splash rings when zoomed very far out (> 38m) where they are sub-pixel anyway.
+            bool activeSplashes = spawnSplashes && focus < 38f;
+            if (_splashHost != null && _splashHost.activeSelf != activeSplashes)
             {
-                if (!spawnSplashes) _splashes.Clear(false);
-                _splashHost.SetActive(spawnSplashes);
+                if (!activeSplashes) _splashes.Clear(false);
+                _splashHost.SetActive(activeSplashes);
             }
-            CullParticles(slice, spawnSplashes && _splashes != null);
+
+            float now = Time.unscaledTime;
+            if (now >= _nextCullTime)
+            {
+                _nextCullTime = now + _cullInterval;
+                CullParticles(slice, activeSplashes && _splashes != null);
+            }
         }
 
         private void CullParticles(in BoardSlice slice, bool spawnSplashes)
@@ -375,10 +393,10 @@ namespace TSDynamicWeatherEffects
                 if (sheltered)
                 {
                     if (spawnSplashes &&
-                        splashesEmitted < MaxSplashesPerFrame &&
+                        splashesEmitted < MaxSplashesPerTick &&
                         particle.startColor.a > 0 &&
                         ((i + _splashStride) & 3) == 0 &&
-                        roofHeight - position.y <= 0.42f)
+                        roofHeight - position.y <= 0.48f)
                     {
                         var splashPos = new Vector3(position.x, roofHeight + 0.025f, position.z);
                         if (!slice.Hides(splashPos))
