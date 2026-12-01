@@ -21,10 +21,7 @@ GM-controlled multiplayer **Rain** and **Snow** weather mod for **TaleSpire** (B
 ### Installation & Build
 1. Install [BepInExPack for TaleSpire](https://thunderstore.io/c/talespire/p/bbepisTaleSpire/BepInExPack/) in **Gale** (or **r2modman**).
 2. Download the latest `.zip` from [Releases](https://github.com/G4ndja/TSDynamicWeather-Effects/releases) and import it as a local mod.
-3. Build from source and auto-import into Gale:
-   ```powershell
-   .\build.ps1 -ProfileName "ModDevMain"
-   ```
+
 
 ### Credits & License
 Built-in modding flag (`AppStateManager.UsingCodeInjection`) and `"Installed Mods:"` login screen registration are adapted from [SetInjectionFlag](https://github.com/TaleSpire-Modding/SetInjectionFlag) (`Barry Coding`, `HolloFox`, MIT). Full notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).  
@@ -48,9 +45,7 @@ Licensed under the **[MIT License](LICENSE)**.
 ### Установка и сборка
 1. Установите [BepInExPack для TaleSpire](https://thunderstore.io/c/talespire/p/bbepisTaleSpire/BepInExPack/) в **Gale** (или **r2modman**).
 2. Скачайте свежий `.zip` из [Releases](https://github.com/G4ndja/TSDynamicWeather-Effects/releases) и импортируйте его как локальный мод.
-3. Сборка из исходников с автоустановкой в профиль Gale:
-   ```powershell
-   .\build.ps1 -ProfileName "ModDevMain"
+
    ```
 
 ### Благодарности и лицензия
