@@ -54,11 +54,16 @@ namespace TSDynamicWeatherEffects
             var down = new float3(0f, -1f, 0f);
             if (!_engine.Raycast(sky, down, out HitInfo first, sky.y - _bounds.Min.y + 1f, _geometry))
                 return PuddleCoverage.NoSurface;
+
             float tileHeight = PuddleCoverage.NoSurface.y;
-            if (first.normal.y >= 0.68f &&
-                _engine.Raycast(sky, down, out HitInfo tile, first.distance + 0.20f, _tiles) &&
-                tile.point.y >= first.point.y - 0.18f)
-                tileHeight = tile.point.y;
+            if (first.normal.y >= 0.68f)
+            {
+                // Probe locally around the hit point instead of traversing from the top of the board a second time.
+                var nearHit = new float3(x, first.point.y + 0.06f, z);
+                if (_engine.Raycast(nearHit, down, out HitInfo tile, 0.26f, _tiles) &&
+                    tile.point.y >= first.point.y - 0.18f)
+                    tileHeight = tile.point.y;
+            }
             return new Vector2(first.point.y, tileHeight);
         }
     }

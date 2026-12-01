@@ -13,42 +13,20 @@ namespace TSDynamicWeatherEffects
         private static readonly string[] PercentLabels = BuildPercentLabels();
 
         private readonly int _windowId = "TSDynamicWeatherEffects.Window".GetHashCode();
-        private readonly ConfigEntry<WeatherKind> _weather;
-        private readonly ConfigEntry<Intensity> _intensity;
-        private readonly ConfigEntry<WindStrength> _wind;
+        private readonly WeatherSyncSession _session;
         private readonly ConfigEntry<float> _rainVolume;
-        private readonly ConfigEntry<bool> _overcastLighting;
-        private readonly ConfigEntry<bool> _wetSurfaces;
-        private readonly ConfigEntry<bool> _splashesAndRipples;
-        private readonly ConfigEntry<bool> _lensDroplets;
-        private readonly Action _onSkipTransition;
 
-        private Rect _rect = new Rect(28f, 84f, 344f, 360f);
+        private Rect _rect = new Rect(28f, 84f, 348f, 220f);
+        private bool _lastGmLayout;
         private Font _font;
         private Texture2D _panelTex, _cardTex, _accentTex, _hoverTex;
         private GUIStyle _windowStyle, _cardStyle, _titleStyle, _versionStyle, _sectionStyle;
-        private GUIStyle _bodyStyle, _mutedStyle, _errorStyle, _buttonStyle, _selectedButtonStyle, _closeButtonStyle;
+        private GUIStyle _bodyStyle, _mutedStyle, _statusStyle, _errorStyle, _buttonStyle, _selectedButtonStyle, _closeButtonStyle;
 
-        public WeatherWindow(
-            ConfigEntry<WeatherKind> weather,
-            ConfigEntry<Intensity> intensity,
-            ConfigEntry<WindStrength> wind,
-            ConfigEntry<float> rainVolume,
-            ConfigEntry<bool> overcastLighting,
-            ConfigEntry<bool> wetSurfaces,
-            ConfigEntry<bool> splashesAndRipples,
-            ConfigEntry<bool> lensDroplets,
-            Action onSkipTransition)
+        public WeatherWindow(WeatherSyncSession session, ConfigEntry<float> rainVolume)
         {
-            _weather = weather;
-            _intensity = intensity;
-            _wind = wind;
+            _session = session;
             _rainVolume = rainVolume;
-            _overcastLighting = overcastLighting;
-            _wetSurfaces = wetSurfaces;
-            _splashesAndRipples = splashesAndRipples;
-            _lensDroplets = lensDroplets;
-            _onSkipTransition = onSkipTransition;
         }
 
         public bool IsOpen { get; private set; }
@@ -68,7 +46,13 @@ namespace TSDynamicWeatherEffects
         {
             if (!IsOpen) return;
             EnsureStyles();
-            _rect = GUILayout.Window(_windowId, _rect, DrawContents, GUIContent.none, _windowStyle, GUILayout.Width(344f));
+            bool gm = _session.CanEdit;
+            if (gm != _lastGmLayout)
+            {
+                _lastGmLayout = gm;
+                _rect.height = 100f; // Let GUILayout auto-size height cleanly when role switches.
+            }
+            _rect = GUILayout.Window(_windowId, _rect, DrawContents, GUIContent.none, _windowStyle, GUILayout.Width(348f));
             _rect.x = Mathf.Clamp(_rect.x, 0f, Mathf.Max(0f, Screen.width - _rect.width));
             _rect.y = Mathf.Clamp(_rect.y, 0f, Mathf.Max(0f, Screen.height - _rect.height));
         }
@@ -85,48 +69,27 @@ namespace TSDynamicWeatherEffects
 
             GUILayout.Space(8f);
 
+            WeatherState state = _session.ActiveState;
+            if (_session.CanEdit)
+            {
+                DrawGmControls(state);
+            }
+            else
+            {
+                DrawPlayerReadOnlyStatus(state);
+            }
+
+            GUILayout.Space(6f);
             GUILayout.BeginVertical(_cardStyle);
-            GUILayout.Label("Precipitation", _sectionStyle);
-            int mode = SegmentedRow((int)_weather.Value, ModeLabels);
-            if (mode != (int)_weather.Value) _weather.Value = (WeatherKind)mode;
-
-            GUILayout.Space(6f);
-            GUILayout.Label("Intensity", _sectionStyle);
-            int tier = SegmentedRow((int)_intensity.Value, IntensityLabels);
-            if (tier != (int)_intensity.Value) _intensity.Value = (Intensity)tier;
-
-            GUILayout.Space(6f);
-            GUILayout.Label("Wind", _sectionStyle);
-            int wind = SegmentedRow((int)_wind.Value, WindLabels);
-            if (wind != (int)_wind.Value) _wind.Value = (WindStrength)wind;
+            GUILayout.Label("Local Audio", _sectionStyle);
+            DrawVolumeSlider();
             GUILayout.EndVertical();
 
-            GUILayout.Space(6f);
-
-            GUILayout.BeginVertical(_cardStyle);
-            GUILayout.Label("Effects & Audio", _sectionStyle);
-            DrawToggle(_overcastLighting, "Overcast Sky & Shadows");
-            DrawToggle(_wetSurfaces, "Wet Surfaces & Puddles");
-            DrawToggle(_splashesAndRipples, "Ground Splashes & Ripples");
-            DrawToggle(_lensDroplets, "Camera Lens Droplets");
-
-            GUILayout.Space(4f);
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Rain Volume", _bodyStyle, GUILayout.Width(104f));
-            float rawVolume = Mathf.Clamp(_rainVolume.Value, 0f, 1.5f);
-            float nextVolume = GUILayout.HorizontalSlider(rawVolume, 0f, 1.5f);
-            int pct = Mathf.Clamp(Mathf.RoundToInt(nextVolume * 100f), 0, 150);
-            if (Mathf.Abs(nextVolume - rawVolume) > 0.004f)
-                _rainVolume.Value = pct * 0.01f;
-            GUILayout.Label(PercentLabels[pct], _mutedStyle, GUILayout.Width(42f));
-            GUILayout.EndHorizontal();
-            GUILayout.EndVertical();
-
-            if (IsTransitioning)
+            if (_session.CanEdit && IsTransitioning)
             {
                 GUILayout.Space(6f);
                 if (GUILayout.Button("Apply Weather Immediately", _buttonStyle))
-                    _onSkipTransition?.Invoke();
+                    _session.TryApplyImmediately();
             }
 
             if (HasError)
@@ -136,6 +99,77 @@ namespace TSDynamicWeatherEffects
             }
 
             GUI.DragWindow(new Rect(0f, 0f, _rect.width - 34f, 34f));
+        }
+
+        private void DrawGmControls(WeatherState state)
+        {
+            GUILayout.BeginVertical(_cardStyle);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Board Weather (GM)", _sectionStyle);
+            GUILayout.FlexibleSpace();
+            GUILayout.Label(_session.IsInRoom ? "Synced to Players" : "Local Board", _statusStyle);
+            GUILayout.EndHorizontal();
+
+            int mode = SegmentedRow((int)state.Mode, ModeLabels);
+            if (mode != (int)state.Mode)
+                _session.TrySetGmState(state.WithMode((WeatherKind)mode));
+
+            GUILayout.Space(6f);
+            GUILayout.Label("Intensity", _sectionStyle);
+            int tier = SegmentedRow((int)state.Tier, IntensityLabels);
+            if (tier != (int)state.Tier)
+                _session.TrySetGmState(_session.ActiveState.WithTier((Intensity)tier));
+
+            GUILayout.Space(6f);
+            GUILayout.Label("Wind", _sectionStyle);
+            int wind = SegmentedRow((int)state.Wind, WindLabels);
+            if (wind != (int)state.Wind)
+                _session.TrySetGmState(_session.ActiveState.WithWind((WindStrength)wind));
+            GUILayout.EndVertical();
+
+            GUILayout.Space(6f);
+
+            WeatherState latest = _session.ActiveState;
+            GUILayout.BeginVertical(_cardStyle);
+            GUILayout.Label("Board Visual Effects", _sectionStyle);
+            if (DrawToggle(latest.OvercastLighting, "Overcast Sky & Shadows", out bool overcast))
+                _session.TrySetGmState(latest.WithOvercast(overcast));
+            latest = _session.ActiveState;
+            if (DrawToggle(latest.WetSurfaces, "Wet Surfaces & Puddles", out bool wet))
+                _session.TrySetGmState(latest.WithWetSurfaces(wet));
+            latest = _session.ActiveState;
+            if (DrawToggle(latest.SplashesAndRipples, "Ground Splashes & Ripples", out bool splashes))
+                _session.TrySetGmState(latest.WithSplashesAndRipples(splashes));
+            latest = _session.ActiveState;
+            if (DrawToggle(latest.LensDroplets, "Camera Lens Droplets", out bool droplets))
+                _session.TrySetGmState(latest.WithLensDroplets(droplets));
+            GUILayout.EndVertical();
+        }
+
+        private void DrawPlayerReadOnlyStatus(WeatherState state)
+        {
+            GUILayout.BeginVertical(_cardStyle);
+            GUILayout.Label("Controlled by Game Master", _sectionStyle);
+            GUILayout.Space(2f);
+            GUILayout.Label("Active Board Weather:  " + state.FormatSummary(), _bodyStyle);
+            string syncNote = _session.HasReceivedSync
+                ? "Synchronized with the Game Master."
+                : (_session.HasRemoteGm ? "Waiting for Game Master weather..." : "Only the Game Master can change weather.");
+            GUILayout.Label(syncNote, _statusStyle);
+            GUILayout.EndVertical();
+        }
+
+        private void DrawVolumeSlider()
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Rain Volume", _bodyStyle, GUILayout.Width(104f));
+            float rawVolume = Mathf.Clamp(_rainVolume.Value, 0f, 1.5f);
+            float nextVolume = GUILayout.HorizontalSlider(rawVolume, 0f, 1.5f);
+            int pct = Mathf.Clamp(Mathf.RoundToInt(nextVolume * 100f), 0, 150);
+            if (Mathf.Abs(nextVolume - rawVolume) > 0.004f)
+                _rainVolume.Value = pct * 0.01f;
+            GUILayout.Label(PercentLabels[pct], _mutedStyle, GUILayout.Width(42f));
+            GUILayout.EndHorizontal();
         }
 
         private int SegmentedRow(int current, string[] labels)
@@ -152,11 +186,10 @@ namespace TSDynamicWeatherEffects
             return selected;
         }
 
-        private void DrawToggle(ConfigEntry<bool> entry, string label)
+        private static bool DrawToggle(bool current, string label, out bool updated)
         {
-            bool current = entry.Value;
-            bool updated = GUILayout.Toggle(current, " " + label);
-            if (updated != current) entry.Value = updated;
+            updated = GUILayout.Toggle(current, " " + label);
+            return updated != current;
         }
 
         private void EnsureStyles()
@@ -205,7 +238,13 @@ namespace TSDynamicWeatherEffects
             {
                 font = _font,
                 fontSize = 12,
+                wordWrap = true,
                 normal = { textColor = new Color32(226, 234, 244, 255) }
+            };
+            _statusStyle = new GUIStyle(_bodyStyle)
+            {
+                fontSize = 11,
+                normal = { textColor = new Color32(142, 174, 204, 255) }
             };
             _mutedStyle = new GUIStyle(_bodyStyle)
             {

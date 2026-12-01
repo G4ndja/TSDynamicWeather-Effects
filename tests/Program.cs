@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using TSDynamicWeatherEffects;
 using UnityEngine;
 
@@ -31,7 +33,9 @@ namespace Weather.Tests
             TestTrackMatching();
             TestLoginModListFormatter();
             TestPrecipitationMaskAndSlice();
-            Console.WriteLine("PASS weather transitions, track names, login badge formatter, and flat shelter cache");
+            TestWeatherPacketAndStore();
+            TestMultiplayerGmPlayerSync();
+            Console.WriteLine("PASS transitions, tracks, login badge, shelter cache, packet codec, and GM Photon sync");
         }
 
         private static void TestTransitions()
@@ -92,22 +96,22 @@ namespace Weather.Tests
         private static void TestLoginModListFormatter()
         {
             string baseText = "TaleSpire Copyright Bouncyrock";
-            string first = LoginModListFormatter.Append(baseText, "TSDynamicWeatherEffects", "0.5.0",
+            string first = LoginModListFormatter.Append(baseText, "TSDynamicWeatherEffects", "0.6.0",
                 out bool addedHeader, out bool modified);
             Check(addedHeader && modified, "First mod should add Installed Mods header.");
-            Check(first.Contains("Installed Mods:") && first.Contains("<indent=5%>TSDynamicWeatherEffects - 0.5.0</indent>"),
+            Check(first.Contains("Installed Mods:") && first.Contains("<indent=5%>TSDynamicWeatherEffects - 0.6.0</indent>"),
                 "Formatted badge missing.");
 
-            string duplicate = LoginModListFormatter.Append(first, "TSDynamicWeatherEffects", "0.5.0",
+            string duplicate = LoginModListFormatter.Append(first, "TSDynamicWeatherEffects", "0.6.0",
                 out _, out bool dupModified);
             Check(!dupModified && duplicate == first, "Duplicate badge should not be appended.");
 
             string withSecondMod = first + "\n<indent=5%>TSDynamicLights - 0.2.3</indent>";
-            string removedShared = LoginModListFormatter.Remove(withSecondMod, "TSDynamicWeatherEffects", "0.5.0", true);
+            string removedShared = LoginModListFormatter.Remove(withSecondMod, "TSDynamicWeatherEffects", "0.6.0", true);
             Check(removedShared.Contains("Installed Mods:") && removedShared.Contains("TSDynamicLights - 0.2.3") &&
                   !removedShared.Contains("TSDynamicWeatherEffects"), "Removing one mod must keep shared header.");
 
-            string cleanedAll = LoginModListFormatter.Remove(first, "TSDynamicWeatherEffects", "0.5.0", addedHeader);
+            string cleanedAll = LoginModListFormatter.Remove(first, "TSDynamicWeatherEffects", "0.6.0", addedHeader);
             Check(cleanedAll == baseText, "Removing sole mod must restore original login text.");
         }
 
@@ -137,6 +141,101 @@ namespace Weather.Tests
                   !slice.Hides(new Vector3(0f, 2f, 0f)), "Inline BoardSlice AABB culling mismatch.");
             Check(Near(slice.ExtendEmissionDepth(new Vector3(0f, 10f, 0f), Vector3.down, 4f, 100f), 7.65f),
                 "BoardSlice emission depth extension mismatch.");
+        }
+
+        private static void TestWeatherPacketAndStore()
+        {
+            Guid boardA = Guid.NewGuid();
+            Guid boardB = Guid.NewGuid();
+            var storm = new WeatherState(WeatherKind.Rain, Intensity.Heavy, WindStrength.Gale, true, true, false, true);
+
+            byte[] req = WeatherPacket.EncodeRequest(boardA);
+            Check(WeatherPacket.TryReadRequest(req, boardA), "Valid request rejected.");
+            Check(!WeatherPacket.TryReadRequest(req, boardB), "Wrong board request accepted.");
+
+            byte[] snap = WeatherPacket.EncodeSnapshot(boardA, 7u, storm, snapImmediate: true);
+            Check(WeatherPacket.TryReadSnapshot(snap, boardA, out uint rev, out WeatherState decoded, out bool immediate),
+                "Valid snapshot rejected.");
+            Check(rev == 7u && decoded == storm && immediate, "Decoded snapshot fields mismatch.");
+            Check(!WeatherPacket.TryReadSnapshot(snap, boardB, out _, out _, out _), "Wrong board snapshot accepted.");
+
+            string tempFile = Path.Combine(Path.GetTempPath(), "tsweather-test-" + Guid.NewGuid().ToString("N") + ".cfg");
+            try
+            {
+                var writerStore = new BoardWeatherStore(tempFile);
+                writerStore.Save(boardA, storm);
+                var readerStore = new BoardWeatherStore(tempFile);
+                Check(readerStore.GetOrDefault(boardA) == storm, "BoardWeatherStore failed to persist boardA weather.");
+                Check(readerStore.GetOrDefault(boardB) == WeatherState.Default, "Unknown board must return Default.");
+            }
+            finally
+            {
+                if (File.Exists(tempFile)) File.Delete(tempFile);
+            }
+        }
+
+        private static void TestMultiplayerGmPlayerSync()
+        {
+            Guid boardA = Guid.NewGuid();
+            Guid boardB = Guid.NewGuid();
+            const int gmActor = 1;
+            const int playerActor = 2;
+            const int roguePlayerActor = 3;
+            int[] gmList = { gmActor };
+
+            var gmSession = new WeatherSyncSession(null);
+            var playerSession = new WeatherSyncSession(null);
+
+            gmSession.SetPhotonRoom(boardA, gmActor, localGm: true, gmList);
+            playerSession.SetPhotonRoom(boardA, playerActor, localGm: false, gmList);
+            gmSession.ConsumeSnapSignal();
+            playerSession.ConsumeSnapSignal();
+
+            // 1. Player cannot edit weather or force immediate apply
+            var desiredRain = new WeatherState(WeatherKind.Rain, Intensity.Heavy, WindStrength.Gale);
+            Check(!playerSession.CanEdit && !playerSession.TrySetGmState(desiredRain) && !playerSession.TryApplyImmediately(),
+                "Player must not be allowed to modify weather.");
+            Check(playerSession.ActiveState == WeatherState.Default, "Player state must remain Default.");
+
+            // 2. Spoofed snapshot from a non-GM actor must be ignored
+            byte[] forged = WeatherPacket.EncodeSnapshot(boardA, 99u, desiredRain, snapImmediate: true);
+            playerSession.Receive(roguePlayerActor, forged);
+            Check(playerSession.ActiveState == WeatherState.Default && !playerSession.HasReceivedSync,
+                "Player accepted forged snapshot from non-GM actor.");
+
+            // 3. GM sets rain (live transition, snapImmediate = false); flush initial snap first
+            gmSession.Tick(1f, (_, __) => true);
+            Check(gmSession.TrySetGmState(desiredRain), "GM should be allowed to modify weather.");
+            var wire = new List<(int target, byte[] data)>();
+            gmSession.Tick(2f, (target, data) => { wire.Add((target, data)); return true; });
+            Check(wire.Count == 1 && wire[0].target == 0, "GM should broadcast live weather update to room.");
+
+            playerSession.Receive(gmActor, wire[0].data);
+            Check(playerSession.ActiveState == desiredRain && playerSession.HasReceivedSync,
+                "Player did not apply GM weather update.");
+            Check(!playerSession.ConsumeSnapSignal(), "Live GM edit should transition smoothly without snapping.");
+
+            // 4. Late-joining player requests state and receives targeted immediate snap from GM
+            var latePlayer = new WeatherSyncSession(null);
+            latePlayer.SetPhotonRoom(boardA, 4, localGm: false, gmList);
+            latePlayer.ConsumeSnapSignal();
+            wire.Clear();
+            latePlayer.Tick(3f, (target, data) => { wire.Add((target, data)); return true; });
+            Check(wire.Count == 1 && wire[0].target == gmActor, "Late player must send targeted Request to GM.");
+
+            gmSession.Receive(4, wire[0].data);
+            wire.Clear();
+            gmSession.Tick(3.1f, (target, data) => { wire.Add((target, data)); return true; });
+            Check(wire.Count == 1 && wire[0].target == 4, "GM must send targeted Snapshot reply to late player.");
+
+            latePlayer.Receive(gmActor, wire[0].data);
+            Check(latePlayer.ActiveState == desiredRain && latePlayer.ConsumeSnapSignal(),
+                "Late-joining player must immediately snap to established GM weather.");
+
+            // 5. Switching to Board B resets player weather cleanly
+            latePlayer.SetPhotonRoom(boardB, 4, localGm: false, gmList);
+            Check(latePlayer.ActiveState == WeatherState.Default && !latePlayer.HasReceivedSync,
+                "Board switch must clear previous board's synced weather.");
         }
     }
 }

@@ -15,6 +15,7 @@ namespace TSDynamicWeatherEffects
         private static readonly int DropsCopy = Shader.PropertyToID("_TSWeatherDropsCopy");
         private static readonly int Region = Shader.PropertyToID("_WeatherRegion");
         private static readonly int Params = Shader.PropertyToID("_WeatherParams");
+        private static readonly int DepthStep = Shader.PropertyToID("_WeatherDepthStep");
         private static readonly int Puddles = Shader.PropertyToID("_WeatherPuddles");
         private static readonly int Projection = Shader.PropertyToID("_WeatherInvProjection");
         private static readonly int CameraToWorld = Shader.PropertyToID("_WeatherCameraToWorld");
@@ -165,6 +166,9 @@ namespace TSDynamicWeatherEffects
                 _material.SetMatrix(CameraToWorld, camera.cameraToWorldMatrix);
                 _material.SetVector(Region, _coverage.Texture == null ? Vector4.zero : _coverage.Region);
                 _material.SetVector(Params, new Vector4(_wetness, _ripples, Time.unscaledTime, 0f));
+                float stepX = 2.5f / Mathf.Max(1, camera.scaledPixelWidth);
+                float stepY = 2.5f / Mathf.Max(1, camera.scaledPixelHeight);
+                _material.SetVector(DepthStep, new Vector4(stepX, stepY, 0f, 0f));
                 _material.SetFloat(Puddles, _puddles);
             }
             if (_dropsAttached)

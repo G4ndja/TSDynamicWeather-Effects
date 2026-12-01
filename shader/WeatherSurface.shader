@@ -16,7 +16,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
             float4 _MainTex_TexelSize;
             float4x4 _WeatherInvProjection, _WeatherCameraToWorld;
-            float4 _WeatherRegion, _WeatherParams;
+            float4 _WeatherRegion, _WeatherParams, _WeatherDepthStep;
             float _WeatherPuddles;
 
             struct Varyings
@@ -67,6 +67,57 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                 return ring * fade * fade;
             }
 
+            // Evaluate per-cell wetness (x) and puddle (y) exposure in [0..1] before bilinearly blending,
+            // so sentinel values (-1e6) never corrupt neighbors and tile boundaries feather smoothly.
+            float2 EvalCellExposure(float2 cellIndex, float worldY)
+            {
+                float2 uv = (cellIndex + 0.5) * _WeatherRegion.w;
+                if (any(uv < 0.0) || any(uv >= 1.0)) return 0.0;
+                float2 heights = tex2Dlod(_WeatherCover, float4(uv, 0.0, 0.0)).rg;
+                float wetExp = heights.x > -500000.0
+                    ? 1.0 - smoothstep(0.14, 0.34, abs(worldY - heights.x))
+                    : 0.0;
+
+                float puddleExp = 0.0;
+                if (heights.y > -500000.0)
+                {
+                    float dh = worldY - heights.y;
+                    // Allow tile bevel grooves/seams slightly below tile height (-0.16m) to stay submerged,
+                    // while cutting off curbs, walls, and miniature bases rising above the tile (+0.05..0.13m).
+                    puddleExp = dh >= 0.0
+                        ? 1.0 - smoothstep(0.05, 0.13, dh)
+                        : 1.0 - smoothstep(0.16, 0.30, -dh);
+                }
+                return float2(wetExp, puddleExp);
+            }
+
+            float2 SampleSmoothExposure(float2 boardPos, float worldY)
+            {
+                float2 grid = boardPos - 0.5;
+                float2 baseCell = floor(grid);
+                float2 t = smoothstep(0.15, 0.85, frac(grid));
+                float2 c00 = EvalCellExposure(baseCell, worldY);
+                float2 c10 = EvalCellExposure(baseCell + float2(1.0, 0.0), worldY);
+                float2 c01 = EvalCellExposure(baseCell + float2(0.0, 1.0), worldY);
+                float2 c11 = EvalCellExposure(baseCell + float2(1.0, 1.0), worldY);
+                return lerp(lerp(c00, c10, t.x), lerp(c01, c11, t.x), t.y);
+            }
+
+            // Wide-baseline symmetric depth normal (spans ~5 pixels across 1-pixel tile bevel seams and
+            // avoids blocky 2x2 GPU quad ddx/ddy stair-stepping along diagonal tile borders).
+            float MacroSurfaceFlatness(float2 depthUv)
+            {
+                float2 dx = float2(_WeatherDepthStep.x, 0.0);
+                float2 dy = float2(0.0, _WeatherDepthStep.y);
+                float3 px1 = WorldPosition(depthUv + dx, SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, depthUv + dx));
+                float3 px0 = WorldPosition(depthUv - dx, SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, depthUv - dx));
+                float3 py1 = WorldPosition(depthUv + dy, SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, depthUv + dy));
+                float3 py0 = WorldPosition(depthUv - dy, SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, depthUv - dy));
+                float3 n = cross(px1 - px0, py1 - py0);
+                float invLen = rsqrt(max(dot(n, n), 1e-16));
+                return abs(n.y * invLen);
+            }
+
             half4 SurfaceFragment(Varyings input) : SV_Target
             {
                 half4 scene = tex2D(_MainTex, input.colorUv);
@@ -81,7 +132,8 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                 float3 crossNormal = cross(ddx(world), ddy(world));
                 if (!hasSurface) return scene;
 
-                float2 region = (world.xz - _WeatherRegion.xy) * _WeatherRegion.w;
+                float2 boardPos = world.xz - _WeatherRegion.xy;
+                float2 region = boardPos * _WeatherRegion.w;
                 if (_WeatherRegion.w <= 0.0 || any(region < 0.0) || any(region >= 1.0))
                     return scene;
 
@@ -91,12 +143,9 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
 
                 float2 edge = min(region, 1.0 - region);
                 float borderFade = saturate(min(edge.x, edge.y) * 16.0);
-                float2 heights = tex2Dlod(_WeatherCover, float4(region, 0.0, 0.0)).rg;
+                float2 exposure = SampleSmoothExposure(boardPos, world.y) * borderFade;
 
-                // Match visible geometry to the exposed collision surface in this board cell.
-                // Lower floors and geometry above the known surface (such as minis) stay dry.
-                float exposed = (1.0 - smoothstep(0.14, 0.34, abs(world.y - heights.x))) * borderFade;
-                float wet = _WeatherParams.x * exposed;
+                float wet = _WeatherParams.x * exposure.x;
                 float grazing = 1.0 - saturate(dot(normal, view));
                 float sheen = grazing * grazing;
                 const float3 skyTint = float3(0.54, 0.65, 0.77);
@@ -105,13 +154,16 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                 if (_WeatherPuddles > 0.0)
                 {
                     float perlin = tex2D(_WeatherNoise, world.xz * 0.065).r;
-                    if (normal.y > 0.79)
+                    float noiseMask = smoothstep(0.55 - 0.12 * _WeatherPuddles, 0.64 - 0.12 * _WeatherPuddles, perlin);
+                    if (noiseMask > 0.001 && exposure.y > 0.001)
                     {
-                        float exposedTile = (1.0 - smoothstep(0.09, 0.23, abs(world.y - heights.y))) * borderFade;
-                        float pool = smoothstep(0.55 - 0.12 * _WeatherPuddles, 0.64 - 0.12 * _WeatherPuddles, perlin)
-                            * smoothstep(0.79, 0.94, normal.y) * exposedTile * _WeatherPuddles;
+                        float flatness = smoothstep(0.76, 0.92, MacroSurfaceFlatness(input.depthUv));
+                        float pool = noiseMask * flatness * exposure.y * _WeatherPuddles;
                         if (pool > 0.001)
                         {
+                            // Standing puddle water is level (normal = +Y), preventing seam normal flicker.
+                            float waterGrazing = 1.0 - saturate(view.y);
+                            float waterSheen = waterGrazing * waterGrazing;
                             float ripple = 0.0;
                             if (_WeatherParams.y > 0.01)
                             {
@@ -119,7 +171,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                                        + 0.72 * PuddleRipple(world.xz * 3.15 + float2(11.3, 7.7), _WeatherParams.z * 1.18 + 0.37);
                                 ripple *= _WeatherParams.y;
                             }
-                            half3 poolColor = scene.rgb * 0.62 + skyTint * (0.065 + 0.20 * sheen + 0.15 * ripple);
+                            half3 poolColor = scene.rgb * 0.62 + skyTint * (0.068 + 0.20 * waterSheen + 0.15 * ripple);
                             scene.rgb = lerp(scene.rgb, poolColor, pool);
                         }
                     }
@@ -181,14 +233,14 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
             half4 DropsFragment(DropVaryings input) : SV_Target
             {
                 float2 p = input.shape.xy;
-                p.x *= 1.08 + 0.21 * p.y;
+                p.x *= 1.05 + 0.26 * p.y;
                 float domeSquared = 1.0 - dot(p, p);
                 clip(domeSquared);
                 float height = sqrt(saturate(domeSquared));
                 float3 normal = float3(p, height);
 
-                // The water dome acts as a lens. A single offset sample magnifies the background.
-                float2 bend = -normal.xy * input.shape.z * (0.52 * height);
+                // Stronger convex water-bead magnification so droplets clearly bend the scene behind them.
+                float2 bend = -normal.xy * input.shape.z * (1.42 * height);
                 bend.x *= _WeatherDropInvAspect;
                 bend.y *= _ProjectionParams.x;
                 #if UNITY_UV_STARTS_AT_TOP
@@ -198,13 +250,16 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
 
                 half facing = 1.0 - height;
                 half rim = facing * facing;
-                half glint = saturate(dot(normal, float3(-0.33, 0.45, 0.83)));
-                glint *= glint; glint *= glint; glint *= glint; glint *= glint;
-                half upperRim = rim * saturate(0.24 + normal.y * 0.76);
+                half glint = saturate(dot(normal, float3(-0.34, 0.48, 0.81)));
+                glint *= glint; glint *= glint; glint *= glint; // pow 8: crisp visible highlight
+                half caustic = saturate(dot(normal, float3(0.28, -0.52, 0.81)));
+                caustic *= caustic; caustic *= caustic;
+                half upperRim = rim * saturate(0.28 + normal.y * 0.72);
                 half lowerRim = rim * saturate(-normal.y);
-                half3 tint = half3(0.68, 0.79, 0.91);
-                half3 color = background * (0.96 - 0.24 * lowerRim) + tint * (0.10 * upperRim + 0.46 * glint);
-                float edge = saturate(domeSquared / max(fwidth(domeSquared), 0.04));
+                half3 tint = half3(0.76, 0.86, 0.97);
+                half3 color = background * (0.92 - 0.30 * lowerRim)
+                            + tint * (0.20 * upperRim + 0.14 * caustic + 0.82 * glint);
+                float edge = saturate(domeSquared / max(fwidth(domeSquared), 0.035));
                 return half4(color, edge * input.shape.w);
             }
             ENDCG
