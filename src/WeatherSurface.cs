@@ -14,7 +14,10 @@ namespace TSDynamicWeatherEffects
         private const CameraEvent DropsEvent = CameraEvent.AfterImageEffects;
         private static readonly int SurfaceCopy = Shader.PropertyToID("_TSWeatherOpaqueCopy");
         private static readonly int SnowLayer = Shader.PropertyToID("_TSWeatherSnowLayer");
+        private static readonly int HideArea = Shader.PropertyToID("_WeatherHideArea");
         private static readonly int SnowFocus = Shader.PropertyToID("_WeatherSnowFocus");
+        private static readonly int CutArea = Shader.PropertyToID("_WeatherCutArea");
+        private static readonly int SliceTop = Shader.PropertyToID("_WeatherSliceTop");
         private static readonly int Deferred = Shader.PropertyToID("_WeatherDeferred");
         private static readonly int BaseAlbedo = Shader.PropertyToID("_TSWeatherBaseAlbedo");
         private static readonly int Indirect = Shader.PropertyToID("_TSWeatherIndirect");
@@ -40,6 +43,7 @@ namespace TSDynamicWeatherEffects
         private Camera _camera;
         private CameraEvent _snowEvent;
         private bool _snowAttached;
+        private bool _snowFailed;
         private bool _surfaceHdr;
         private bool _surfaceAttached;
         private bool _dropsAttached;
@@ -104,6 +108,16 @@ namespace TSDynamicWeatherEffects
                 Mathf.Lerp(Mathf.PerlinNoise(x, y - span), Mathf.PerlinNoise(x - span, y - span), blendU), blendV);
         }
 
+        private static Vector4 Footprint(Bounds bounds) =>
+            new Vector4(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z);
+
+        public void SetSlice(Bounds hide, Bounds cut)
+        {
+            _material.SetVector(HideArea, Footprint(hide));
+            _material.SetVector(CutArea, Footprint(cut));
+            _material.SetVector(SliceTop, new Vector4(hide.max.y, cut.max.y, hide.size.y, cut.size.y));
+        }
+
         public void Update(Camera camera, Vector3 focus, Func<float, float, Vector3> sampleSurface,
             in WeatherFrame frame, bool sheltered, in WeatherState state)
         {
@@ -129,7 +143,8 @@ namespace TSDynamicWeatherEffects
             bool hasDepth = deferred || (camera.depthTextureMode & DepthTextureMode.Depth) != 0;
             bool canDraw = hasDepth && _coverage.Texture != null;
             bool rain = canDraw && (_wetness > 0f || _puddles > 0f);
-            bool snow = canDraw && _snowCover > 0f;
+            if (_snowCover <= 0f) _snowFailed = false;
+            bool snow = canDraw && _snowCover > 0f && !_snowFailed;
             if (rain || snow) _coverage.Update(focus, sampleSurface);
             SetPass(_snowEvent, _snow, snow, ref _snowAttached);
             SetPass(SurfaceEvent, _surfaces, rain, ref _surfaceAttached);
@@ -245,7 +260,19 @@ namespace TSDynamicWeatherEffects
                 _material.SetVector(DepthStep, new Vector4(2.5f * pixelX, 2.5f * pixelY, pixelX, pixelY));
                 _material.SetFloat(Puddles, _puddles);
                 // Revisit moving, newly loaded and polymorphed figures just before the board camera renders.
-                if (_snowAttached) RecordSnowPass();
+                if (_snowAttached)
+                {
+                    try { RecordSnowPass(); }
+                    catch (Exception error)
+                    {
+                        // This callback runs outside LateUpdate. Discard the partial buffer before
+                        // Unity executes it and keep rain and lens droplets running independently.
+                        _snow.Clear();
+                        SetPass(_snowEvent, _snow, false, ref _snowAttached);
+                        _snowFailed = true;
+                        Debug.LogException(error);
+                    }
+                }
             }
             if (_dropsAttached)
                 _material.SetFloat(DropAspect, 1f / Mathf.Max(0.01f, camera.aspect));
@@ -264,6 +291,7 @@ namespace TSDynamicWeatherEffects
             Detach();
             _surfaces.Clear();
             _snow.Clear();
+            _snowFailed = false;
             _coverage.Clear();
             _screenDrops.ClearImmediate();
             _wetness = _ripples = _puddles = _snowCover = _openSky = 0f;

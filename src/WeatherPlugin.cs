@@ -34,6 +34,7 @@ namespace TSDynamicWeatherEffects
         private bool _indoors;
         private bool _audioFailed;
         private bool _surfaceFailed;
+        private bool _weatherActive;
         private Guid _board;
         private bool _failed;
         private WeatherState _appliedState = WeatherState.Default;
@@ -140,6 +141,7 @@ namespace TSDynamicWeatherEffects
                     _precipitation = new PrecipitationMask(_shelter);
                 }
                 if (!_shelter.BeginFrame()) { StopWeather(); return; }
+                _weatherActive = true;
                 _precipitation.BeginFrame(_shelter.MaxY);
 
                 var slice = TaleSpireShelter.ReadSlice();
@@ -165,7 +167,7 @@ namespace TSDynamicWeatherEffects
                 _lighting.Apply(frame.RainStrength, frame.SnowStrength, state.OvercastLighting);
 
                 UpdateRainAudio(frame, state.Mode == WeatherKind.Rain ? (int)state.Tier : -1);
-                UpdateSurface(camera, focus, frame, state);
+                UpdateSurface(camera, focus, frame, state, slice);
             }
             catch (Exception error)
             {
@@ -198,7 +200,7 @@ namespace TSDynamicWeatherEffects
             }
         }
 
-        private void UpdateSurface(Camera camera, Vector3 focus, in WeatherFrame frame, WeatherState state)
+        private void UpdateSurface(Camera camera, Vector3 focus, in WeatherFrame frame, WeatherState state, in BoardSlice slice)
         {
             if (_surfaceFailed) return;
             if (frame.RainStrength <= 0f && frame.Puddles <= 0f && frame.SnowCover <= 0f)
@@ -209,6 +211,11 @@ namespace TSDynamicWeatherEffects
             try
             {
                 if (_surface == null) _surface = new WeatherSurface(new SnowMiniatures().Collect);
+                // TaleSpire parks its hide plane high over the board when nothing is sliced.
+                // A volume entirely above the physics world cannot conceal a roof.
+                if (frame.SnowCover > 0f)
+                    _surface.SetSlice(slice.HideVolume.min.y > _shelter.MaxY ? default : slice.HideVolume,
+                        slice.CutVolume.min.y > _shelter.MaxY ? default : slice.CutVolume);
                 _surface.Update(camera, focus, _surfaceSampler, frame, _indoors, state);
             }
             catch (Exception error)
@@ -229,6 +236,8 @@ namespace TSDynamicWeatherEffects
 
         private void StopWeather()
         {
+            if (!_weatherActive) return;
+            _weatherActive = false;
             _lighting.Restore();
             _rainAudio?.Stop();
             _surface?.Stop();

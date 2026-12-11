@@ -68,9 +68,9 @@ namespace TSDynamicWeatherEffects
         {
             if (Texture == null) return;
             float now = Time.unscaledTime;
-            // End the snow falloff inside the overlap of two consecutive cache windows.
+            // Only unconfirmed openings below a slice need the conservative distance limit.
             const float outer = Side / 2 - AnchorStep - 1;
-            SnowFocus = new Vector4(focus.x, focus.z, outer - 7f, outer);
+            SnowFocus = new Vector4(focus.x, focus.z, outer - 3f, outer);
             var anchor = new Vector2Int(Mathf.FloorToInt(focus.x / AnchorStep) * AnchorStep,
                 Mathf.FloorToInt(focus.z / AnchorStep) * AnchorStep);
             bool moved = !_placed || anchor != _anchor;
@@ -121,8 +121,10 @@ namespace TSDynamicWeatherEffects
             {
                 Vector2Int pos = _origin + new Vector2Int(i % Side, i / Side);
                 ref Cell cell = ref At(pos);
-                Vector3 heights = cell.Sampled && cell.Position == pos ? cell.Heights : NoSurface;
-                _pixels[i] = new Vector4(heights.x, heights.y, heights.z, cell.SampledAt);
+                bool known = cell.Sampled && cell.Position == pos;
+                Vector3 heights = known ? cell.Heights : NoSurface;
+                // A checked column with no tile is open sky. An unvisited column is still unknown.
+                _pixels[i] = new Vector4(heights.x, heights.y, heights.z, known ? cell.SampledAt : -1f);
             }
             Texture.SetPixelData(_pixels, 0);
             Texture.Apply(false, false);
