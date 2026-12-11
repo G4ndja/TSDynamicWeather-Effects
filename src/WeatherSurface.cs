@@ -31,6 +31,8 @@ namespace TSDynamicWeatherEffects
         private readonly Material _material;
         private readonly Texture2D _noise;
         private readonly Func<List<Renderer>> _collectMiniatures;
+        private readonly RenderTextureFormat _snowFormat = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RG16)
+            ? RenderTextureFormat.RG16 : RenderTextureFormat.ARGB32;
         private readonly Plane[] _planes = new Plane[6];
         private Camera _camera;
         private bool _snowRecorded;
@@ -136,9 +138,9 @@ namespace TSDynamicWeatherEffects
             _surfaces.Blit(BuiltinRenderTextureType.CameraTarget, SurfaceCopy);
             if (snow)
             {
-                // Store coverage and the miniature cutout together in one byte per pixel.
+                // Coverage and premultiplied snow brightness share a single filterable texture.
                 _surfaces.GetTemporaryRT(SnowMask, -1, -1, 0, FilterMode.Bilinear,
-                    RenderTextureFormat.R8, RenderTextureReadWrite.Linear);
+                    _snowFormat, RenderTextureReadWrite.Linear);
                 _surfaces.Blit(SurfaceCopy, SnowMask, _material, 2);
                 _surfaces.SetRenderTarget(SnowMask);
                 MaskMiniatures();
@@ -169,7 +171,6 @@ namespace TSDynamicWeatherEffects
                 for (int submesh = 0; submesh < count; ++submesh)
                     _surfaces.DrawRenderer(renderer, _material, submesh, 3);
             }
-            renderers.Clear();
         }
 
         private void PrepareDropsPass(Camera camera)

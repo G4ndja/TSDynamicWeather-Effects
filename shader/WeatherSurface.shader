@@ -156,37 +156,35 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                     float2 rise = -n.xz / max(n.y, 0.4);
                     upward *= 1.0 - SampleSmoothExposure(boardPos, world.y, rise).z * borderFade;
                 }
+                // The pattern is anchored to the board. Store its brightness premultiplied so
+                // dark seams are filtered with the snow, without smearing the scene or the models.
+                float drift = tex2D(_WeatherNoise, world.xz * 0.085).r;
+                float grain = tex2D(_WeatherNoise, world.xz * 1.37 + 0.31).r;
+                float threshold = clamp(0.5 + (drift - 0.5) * 1.5 + (grain - 0.5) * 0.55, 0.2, 0.8);
+                float amount = _WeatherParams.w;
+                float patches = smoothstep(threshold - 0.2, threshold + 0.2, amount);
+                float cover = lerp(amount, patches, 0.65) * upward;
+                half3 scene = tex2D(_MainTex, input.colorUv).rgb;
+                half light = max(0.0, dot(scene, half3(0.2126, 0.7152, 0.0722)));
+                half brightness = lerp(sqrt(saturate(light * _WeatherSnowLightScale)), light, 0.18);
+                brightness *= 0.93 + 0.14 * grain;
                 // Reserve zero for miniature silhouettes and sky. Walls can still have antialiased edges.
-                return (1.0 + 254.0 * upward) / 255.0;
+                return half4((1.0 + 254.0 * cover) / 255.0, saturate(brightness) * cover, 0, 0);
             }
 
-            float SnowExposure(float2 uv)
+            half4 ApplySnow(half4 scene, float2 uv)
             {
-                if (tex2Dlod(_TSWeatherSnowMask, float4(uv, 0, 0)).r < 0.5 / 255.0) return 0.0;
+                if (tex2Dlod(_TSWeatherSnowMask, float4(uv, 0, 0)).r < 0.5 / 255.0) return scene;
                 // Four bilinear taps form a tent filter. Only the snow mask is filtered, never the scene.
                 float2 h = _WeatherDepthStep.zw * 0.55;
                 float2 v = float2(h.x, -h.y);
-                float sum = tex2Dlod(_TSWeatherSnowMask, float4(uv + h, 0, 0)).r
-                          + tex2Dlod(_TSWeatherSnowMask, float4(uv - h, 0, 0)).r
-                          + tex2Dlod(_TSWeatherSnowMask, float4(uv + v, 0, 0)).r
-                          + tex2Dlod(_TSWeatherSnowMask, float4(uv - v, 0, 0)).r;
-                return saturate((sum * 0.25 * 255.0 - 1.0) / 254.0);
-            }
-
-            half3 ApplySnow(half3 scene, float2 worldXZ, float amount, float exposure)
-            {
-                // A thin dusting spreads into patches. Sample in board space so the pattern stays put.
-                float drift = tex2D(_WeatherNoise, worldXZ * 0.085).r;
-                float grain = tex2D(_WeatherNoise, worldXZ * 1.37 + 0.31).r;
-                float threshold = clamp(0.5 + (drift - 0.5) * 1.5 + (grain - 0.5) * 0.55, 0.2, 0.8);
-                float patches = smoothstep(threshold - 0.2, threshold + 0.2, amount);
-                float cover = lerp(amount, patches, 0.65) * exposure;
-
-                // Keep the scene's shadows and surface detail visible through the cool white layer.
-                half light = max(0.0, dot(scene, half3(0.2126, 0.7152, 0.0722)));
-                half brightness = lerp(sqrt(saturate(light * _WeatherSnowLightScale)), light, 0.18);
-                half3 snow = half3(0.91, 0.96, 1.0) * brightness * (0.93 + 0.14 * grain);
-                return lerp(scene, snow, 0.94 * cover);
+                float2 mask = 0.25 * (tex2Dlod(_TSWeatherSnowMask, float4(uv + h, 0, 0)).rg
+                                    + tex2Dlod(_TSWeatherSnowMask, float4(uv - h, 0, 0)).rg
+                                    + tex2Dlod(_TSWeatherSnowMask, float4(uv + v, 0, 0)).rg
+                                    + tex2Dlod(_TSWeatherSnowMask, float4(uv - v, 0, 0)).rg);
+                float cover = saturate((255.0 * mask.r - 1.0) / 254.0);
+                scene.rgb += 0.94 * (half3(0.91, 0.96, 1.0) * mask.g - scene.rgb * cover);
+                return scene;
             }
 
             // Wide-baseline symmetric depth normal (spans ~5 pixels across 1-pixel tile bevel seams and
@@ -207,6 +205,9 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
             half4 SurfaceFragment(Varyings input) : SV_Target
             {
                 half4 scene = tex2D(_MainTex, input.colorUv);
+                if (_WeatherParams.x <= 0.0 && _WeatherPuddles <= 0.0)
+                    return ApplySnow(scene, input.colorUv);
+
                 float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, input.depthUv);
                 float3 world = WorldPosition(input.depthUv, depth);
                 float3 crossNormal = cross(ddx(world), ddy(world));
@@ -223,7 +224,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 normal *= dot(normal, view) < 0.0 ? -1.0 : 1.0;
 
                 float3 exposure = 0.0;
-                if (inRegion && (_WeatherParams.x > 0.0 || _WeatherPuddles > 0.0))
+                if (inRegion)
                 {
                     float2 edge = min(region, 1.0 - region);
                     float borderFade = saturate(min(edge.x, edge.y) * 16.0);
@@ -262,11 +263,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                     }
                 }
 
-                if (snow > 0.0)
-                {
-                    scene.rgb = ApplySnow(scene.rgb, world.xz, snow, SnowExposure(input.colorUv));
-                }
-                return scene;
+                return snow > 0.0 ? ApplySnow(scene, input.colorUv) : scene;
             }
 
         ENDCG
@@ -373,7 +370,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
         Pass
         {
             Name "EXCLUDE_MINIATURE"
-            ColorMask R
+            ColorMask RG
             CGPROGRAM
             #pragma target 3.5
             #pragma vertex MiniatureVertex

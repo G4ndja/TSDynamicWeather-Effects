@@ -1,3 +1,17 @@
+## v0.7.1
+
+### English
+
+- Snow now settles on pitched roofs, including thatched slopes.
+- Miniatures and their bases stay clear of snow as they move.
+- Smoothed the edges of snow along tile seams and steps.
+
+### Русский
+
+- Снег теперь ложится и на скатные крыши, включая соломенные.
+- Миниатюры и их подставки остаются чистыми при перемещении.
+- Сглажены края снежного покрова на стыках плиток и ступенях.
+
 ## v0.7.0
 
 ### English
