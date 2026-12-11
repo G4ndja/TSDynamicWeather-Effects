@@ -30,13 +30,14 @@ namespace Weather.Tests
         private static void Main()
         {
             TestTransitions();
+            TestSnowCover();
             TestTrackMatching();
             TestLoginModListFormatter();
             TestPrecipitationMaskAndSlice();
             TestWeatherPacketAndStore();
             TestMultiplayerGmPlayerSync();
             TestScreenDropletsIndoorFade();
-            Console.WriteLine("PASS transitions, tracks, login badge, shelter cache, packet codec, GM sync, and droplet fade");
+            Console.WriteLine("PASS transitions, snow cover, tracks, login badge, shelter cache, packet codec, GM sync, and droplet fade");
         }
 
         private static void TestTransitions()
@@ -82,6 +83,59 @@ namespace Weather.Tests
             weather.Snap(WeatherKind.Off, Intensity.Heavy);
             Check(!weather.Update(WeatherKind.Off, Intensity.Heavy, time + 160).HasEffects,
                 "Dry board retained a weather effect.");
+        }
+
+        private static void TestSnowCover()
+        {
+            var weather = new WeatherTransitions();
+            const double time = 1000000;
+            float previous = 0f;
+            foreach (var tier in new[] { Intensity.Light, Intensity.Moderate, Intensity.Heavy })
+            {
+                weather.Snap(WeatherKind.Off, tier);
+                var start = weather.Update(WeatherKind.Snow, tier, time);
+                var half = weather.Update(WeatherKind.Snow, tier, time + 30);
+                Check(start.SnowCover == 0f && half.SnowCover > previous && half.SnowCover < 1f && weather.IsTransitioning,
+                    "Snow must build gradually, faster at higher intensities, after the particle fade finishes.");
+                previous = half.SnowCover;
+                var full = weather.Update(WeatherKind.Snow, tier, time + 180);
+                Check(full.SnowCover == 1f && !weather.IsTransitioning && full.Puddles == 0f,
+                    "Sustained snowfall should settle at full cover without puddles.");
+            }
+
+            weather.Snap(WeatherKind.Off, Intensity.Heavy);
+            weather.Update(WeatherKind.Snow, Intensity.Heavy, time);
+            for (int i = 1; i <= 1800; i++)
+                weather.Update(WeatherKind.Snow, Intensity.Heavy, time + i / 60.0);
+            var slower = weather.Update(WeatherKind.Snow, Intensity.Light, time + 30);
+            Check(Near(slower.SnowCover, previous) && Near(slower.SnowCover, 0.5f),
+                "Frame rate or a tier change altered accumulated snow.");
+            var more = weather.Update(WeatherKind.Off, Intensity.Light, time + 40);
+            Check(more.SnowCover > slower.SnowCover && more.SnowCover < 0.66f, "Light snow should keep accumulating slowly.");
+            var melting = weather.Update(WeatherKind.Off, Intensity.Heavy, time + 65);
+            Check(melting.SnowRate == 0f && melting.SnowCover > 0f && melting.SnowCover < more.SnowCover &&
+                  melting.HasEffects && weather.IsTransitioning, "Snow cover must outlast falling snow.");
+            var resumed = weather.Update(WeatherKind.Snow, Intensity.Heavy, time + 65);
+            Check(resumed.SnowCover == melting.SnowCover, "Resuming snowfall caused a jump.");
+            Check(weather.Update(WeatherKind.Snow, Intensity.Heavy, time + 125).SnowCover == 1f,
+                "Resumed snow should reach full cover.");
+
+            weather.Update(WeatherKind.Off, Intensity.Heavy, time + 125);
+            var clear = weather.Update(WeatherKind.Off, Intensity.Heavy, time + 140);
+            Check(!weather.Update(WeatherKind.Off, Intensity.Heavy, time + 215).HasEffects && !weather.IsTransitioning,
+                "Melted snow should release the weather pass.");
+            weather.Snap(WeatherKind.Snow, Intensity.Light);
+            var loaded = weather.Update(WeatherKind.Rain, Intensity.Heavy, time + 215);
+            Check(loaded.SnowCover == 1f, "Loading or applying snow immediately should cover the board.");
+            var rain = weather.Update(WeatherKind.Rain, Intensity.Heavy, time + 230);
+            Check(rain.Puddles > 0f && rain.SnowCover > 0f && rain.SnowCover < clear.SnowCover,
+                "Rain must wash snow away faster than clear weather.");
+            Check(weather.Update(WeatherKind.Rain, Intensity.Heavy, time + 245).SnowCover == 0f,
+                "Snow remained after washing away.");
+            weather.Snap(WeatherKind.Snow, Intensity.Heavy);
+            weather.Snap(WeatherKind.Off, Intensity.Light);
+            Check(!weather.Update(WeatherKind.Off, Intensity.Light, time + 245).HasEffects && !weather.IsTransitioning,
+                "Board switch or immediate clear retained snow.");
         }
 
         private static void TestTrackMatching()

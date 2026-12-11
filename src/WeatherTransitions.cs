@@ -35,7 +35,7 @@ namespace TSDynamicWeatherEffects
 
     internal readonly struct WeatherFrame
     {
-        public readonly float LightRain, ModerateRain, HeavyRain, SnowRate, Puddles;
+        public readonly float LightRain, ModerateRain, HeavyRain, SnowRate, Puddles, SnowCover;
 
         public float RainRate =>
             LightRain * WeatherPresets.Get(Intensity.Light).Rain +
@@ -47,15 +47,16 @@ namespace TSDynamicWeatherEffects
 
         public float SnowStrength => SnowRate / WeatherPresets.Get(Intensity.Heavy).Snow;
 
-        public bool HasEffects => RainRate > 0f || SnowRate > 0f || Puddles > 0f;
+        public bool HasEffects => RainRate > 0f || SnowRate > 0f || Puddles > 0f || SnowCover > 0f;
 
-        public WeatherFrame(float light, float moderate, float heavy, float snow, float puddles = 0f)
+        public WeatherFrame(float light, float moderate, float heavy, float snow, float puddles = 0f, float snowCover = 0f)
         {
             LightRain = light;
             ModerateRain = moderate;
             HeavyRain = heavy;
             SnowRate = snow;
             Puddles = puddles;
+            SnowCover = snowCover;
         }
 
         public float RainVolume(Intensity tier)
@@ -69,6 +70,9 @@ namespace TSDynamicWeatherEffects
     {
         private const double WeatherSeconds = 20;
         private const double PuddleSeconds = 60;
+        private const double HeavySnowSeconds = 60;
+        private const double MeltSeconds = 90;
+        private const double RainMeltSeconds = 30;
         private WeatherFrame _from, _target;
         private WeatherKind _kind;
         private Intensity _tier;
@@ -87,7 +91,7 @@ namespace TSDynamicWeatherEffects
                 Lerp(_from.LightRain, _target.LightRain, weatherT),
                 Lerp(_from.ModerateRain, _target.ModerateRain, weatherT),
                 Lerp(_from.HeavyRain, _target.HeavyRain, weatherT),
-                Lerp(_from.SnowRate, _target.SnowRate, weatherT), puddles);
+                Lerp(_from.SnowRate, _target.SnowRate, weatherT), puddles, SnowCoverAt(now));
 
             if (_kind != kind || (kind != WeatherKind.Off && _tier != tier))
             {
@@ -113,8 +117,19 @@ namespace TSDynamicWeatherEffects
                 _from.HeavyRain != _target.HeavyRain ||
                 _from.SnowRate != _target.SnowRate);
             bool puddlesActive = puddleT < 1f && _puddlesFrom != _puddlesTarget;
-            IsTransitioning = weatherActive || puddlesActive;
+            IsTransitioning = weatherActive || puddlesActive || current.SnowCover != _target.SnowCover;
             return current;
+        }
+
+        private float SnowCoverAt(double now)
+        {
+            // Measure from the last weather change so frame rate and tier switches never reset the layer.
+            double elapsed = Math.Max(0, now - _started);
+            if (_kind == WeatherKind.Snow)
+                return (float)Math.Min(1, _from.SnowCover + elapsed * WeatherPresets.Get(_tier).Strength / HeavySnowSeconds);
+
+            double meltTime = _kind == WeatherKind.Rain ? RainMeltSeconds : MeltSeconds;
+            return (float)Math.Max(0, _from.SnowCover - elapsed / meltTime);
         }
 
         public void Snap(WeatherKind kind, Intensity tier)
@@ -133,7 +148,9 @@ namespace TSDynamicWeatherEffects
                     tier == Intensity.Light ? 1f : 0f,
                     tier == Intensity.Moderate ? 1f : 0f,
                     tier == Intensity.Heavy ? 1f : 0f, 0f);
-            return new WeatherFrame(0f, 0f, 0f, kind == WeatherKind.Snow ? WeatherPresets.Get(tier).Snow : 0f);
+            return kind == WeatherKind.Snow
+                ? new WeatherFrame(0f, 0f, 0f, WeatherPresets.Get(tier).Snow, snowCover: 1f)
+                : default;
         }
 
         private static float Lerp(float from, float to, float t) => t >= 1f ? to : from + (to - from) * t;
