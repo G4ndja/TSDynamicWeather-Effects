@@ -153,6 +153,7 @@ try {
         $files = [ordered]@{
             'manifest.json' = $manifestFile
             'README.md' = Join-Path $root 'README.md'
+            'CHANGELOG.md' = Join-Path $root 'CHANGELOG.md'
             'LICENSE' = Join-Path $root 'LICENSE'
             'THIRD-PARTY-NOTICES.md' = Join-Path $root 'THIRD-PARTY-NOTICES.md'
             'icon.png' = Join-Path $root 'package/icon.png'
