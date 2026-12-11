@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
@@ -12,6 +13,7 @@ namespace TSDynamicWeatherEffects
         private const CameraEvent SurfaceEvent = CameraEvent.BeforeForwardAlpha;
         private const CameraEvent DropsEvent = CameraEvent.AfterImageEffects;
         private static readonly int SurfaceCopy = Shader.PropertyToID("_TSWeatherOpaqueCopy");
+        private static readonly int SnowMask = Shader.PropertyToID("_TSWeatherSnowMask");
         private static readonly int DropsCopy = Shader.PropertyToID("_TSWeatherDropsCopy");
         private static readonly int Region = Shader.PropertyToID("_WeatherRegion");
         private static readonly int Params = Shader.PropertyToID("_WeatherParams");
@@ -28,7 +30,10 @@ namespace TSDynamicWeatherEffects
         private readonly AssetBundle _bundle;
         private readonly Material _material;
         private readonly Texture2D _noise;
+        private readonly Func<List<Renderer>> _collectMiniatures;
+        private readonly Plane[] _planes = new Plane[6];
         private Camera _camera;
+        private bool _snowRecorded;
         private bool _surfaceHdr;
         private bool _surfaceAttached;
         private bool _dropsAttached;
@@ -36,8 +41,9 @@ namespace TSDynamicWeatherEffects
         private int _dropWidth, _dropHeight;
         private GraphicsFormat _dropFormat;
 
-        public WeatherSurface()
+        public WeatherSurface(Func<List<Renderer>> collectMiniatures)
         {
+            _collectMiniatures = collectMiniatures;
             try
             {
                 _bundleStream = typeof(WeatherSurface).Assembly.GetManifestResourceStream("TSDynamicWeather.Shader");
@@ -107,7 +113,7 @@ namespace TSDynamicWeatherEffects
                 Detach();
                 _camera = camera;
                 _surfaceHdr = camera.allowHDR;
-                RecordSurfacePass();
+                RecordSurfacePass(false);
                 _dropWidth = _dropHeight = 0;
             }
             bool hasDepth = camera.actualRenderingPath == RenderingPath.DeferredShading ||
@@ -121,14 +127,49 @@ namespace TSDynamicWeatherEffects
             SetPass(DropsEvent, _droplets, visibleDrops, ref _dropsAttached);
         }
 
-        private void RecordSurfacePass()
+        private void RecordSurfacePass(bool snow)
         {
             _surfaces.Clear();
+            _snowRecorded = snow;
             _surfaces.GetTemporaryRT(SurfaceCopy, -1, -1, 0, FilterMode.Bilinear,
                 _surfaceHdr ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default);
             _surfaces.Blit(BuiltinRenderTextureType.CameraTarget, SurfaceCopy);
+            if (snow)
+            {
+                // Store coverage and the miniature cutout together in one byte per pixel.
+                _surfaces.GetTemporaryRT(SnowMask, -1, -1, 0, FilterMode.Bilinear,
+                    RenderTextureFormat.R8, RenderTextureReadWrite.Linear);
+                _surfaces.Blit(SurfaceCopy, SnowMask, _material, 2);
+                _surfaces.SetRenderTarget(SnowMask);
+                MaskMiniatures();
+            }
             _surfaces.Blit(SurfaceCopy, BuiltinRenderTextureType.CameraTarget, _material, 0);
+            if (snow) _surfaces.ReleaseTemporaryRT(SnowMask);
             _surfaces.ReleaseTemporaryRT(SurfaceCopy);
+        }
+
+        private void MaskMiniatures()
+        {
+            var renderers = _collectMiniatures();
+            if (renderers.Count == 0) return;
+            GeometryUtility.CalculateFrustumPlanes(_camera, _planes);
+            foreach (var renderer in renderers)
+            {
+                if (renderer == null || !renderer.enabled || renderer.forceRenderingOff ||
+                    !renderer.gameObject.activeInHierarchy || (_camera.cullingMask & (1 << renderer.gameObject.layer)) == 0 ||
+                    !GeometryUtility.TestPlanesAABB(_planes, renderer.bounds)) continue;
+
+                Mesh mesh;
+                if (renderer is SkinnedMeshRenderer skin) mesh = skin.sharedMesh;
+                else if (renderer is MeshRenderer && renderer.TryGetComponent(out MeshFilter filter)) mesh = filter.sharedMesh;
+                else continue;
+                if (mesh == null) continue;
+
+                int count = mesh.subMeshCount;
+                for (int submesh = 0; submesh < count; ++submesh)
+                    _surfaces.DrawRenderer(renderer, _material, submesh, 3);
+            }
+            renderers.Clear();
         }
 
         private void PrepareDropsPass(Camera camera)
@@ -170,10 +211,12 @@ namespace TSDynamicWeatherEffects
                 _material.SetMatrix(CameraToWorld, camera.cameraToWorldMatrix);
                 _material.SetVector(Region, _coverage.Texture == null ? Vector4.zero : _coverage.Region);
                 _material.SetVector(Params, new Vector4(_wetness, _ripples, Time.unscaledTime, _snowCover));
-                float stepX = 2.5f / Mathf.Max(1, camera.scaledPixelWidth);
-                float stepY = 2.5f / Mathf.Max(1, camera.scaledPixelHeight);
-                _material.SetVector(DepthStep, new Vector4(stepX, stepY, 0f, 0f));
+                float pixelX = 1f / Mathf.Max(1, camera.scaledPixelWidth);
+                float pixelY = 1f / Mathf.Max(1, camera.scaledPixelHeight);
+                _material.SetVector(DepthStep, new Vector4(2.5f * pixelX, 2.5f * pixelY, pixelX, pixelY));
                 _material.SetFloat(Puddles, _puddles);
+                // Revisit moving, newly loaded and polymorphed figures just before the board camera renders.
+                if (_snowCover > 0f || _snowRecorded) RecordSurfacePass(_snowCover > 0f);
             }
             if (_dropsAttached)
                 _material.SetFloat(DropAspect, 1f / Mathf.Max(0.01f, camera.aspect));
@@ -189,6 +232,8 @@ namespace TSDynamicWeatherEffects
         public void Stop()
         {
             Detach();
+            _surfaces.Clear();
+            _snowRecorded = false;
             _coverage.Clear();
             _screenDrops.ClearImmediate();
             _wetness = _ripples = _puddles = _snowCover = _openSky = 0f;

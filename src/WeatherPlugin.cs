@@ -12,7 +12,7 @@ namespace TSDynamicWeatherEffects
     {
         public const string PluginGuid = "com.g4ndja.talespire.dynamicweather";
         public const string PluginName = "TSDynamicWeatherEffects";
-        public const string PluginVersion = "0.7.0";
+        public const string PluginVersion = "0.7.1";
 
         private ConfigEntry<KeyboardShortcut> _shortcut;
         private ConfigEntry<float> _rainVolume;
@@ -208,7 +208,7 @@ namespace TSDynamicWeatherEffects
             }
             try
             {
-                if (_surface == null) _surface = new WeatherSurface();
+                if (_surface == null) _surface = new WeatherSurface(new SnowMiniatures().Collect);
                 _surface.Update(camera, focus, _surfaceSampler, frame, _indoors, state);
             }
             catch (Exception error)
