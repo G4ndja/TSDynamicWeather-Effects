@@ -17,7 +17,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
             float4 _MainTex_TexelSize;
             float4x4 _WeatherInvProjection, _WeatherCameraToWorld;
             float4 _WeatherRegion, _WeatherParams, _WeatherDepthStep;
-            float _WeatherPuddles;
+            float _WeatherPuddles, _WeatherSnowLightScale;
 
             struct Varyings
             {
@@ -115,8 +115,8 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 float cover = lerp(amount, patches, 0.65) * exposure;
 
                 // Keep the scene's shadows and surface detail visible through the cool white layer.
-                half light = max(0.0, Luminance(scene));
-                half brightness = lerp(sqrt(saturate(light * 3.2)), light, 0.18);
+                half light = max(0.0, dot(scene, half3(0.2126, 0.7152, 0.0722)));
+                half brightness = lerp(sqrt(saturate(light * _WeatherSnowLightScale)), light, 0.18);
                 half3 snow = half3(0.91, 0.96, 1.0) * brightness * (0.93 + 0.14 * grain);
                 return lerp(scene, snow, 0.94 * cover);
             }

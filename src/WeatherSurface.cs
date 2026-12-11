@@ -47,6 +47,8 @@ namespace TSDynamicWeatherEffects
                 if (shader == null || !shader.isSupported)
                     throw new InvalidOperationException("Weather surface shader is unsupported.");
                 _material = new Material(shader) { hideFlags = HideFlags.DontSave };
+                // The bundle editor and the running game can use different color spaces.
+                _material.SetFloat("_WeatherSnowLightScale", QualitySettings.activeColorSpace == ColorSpace.Linear ? 8f : 3.2f);
                 _noise = MakeNoise();
                 _material.SetTexture("_WeatherNoise", _noise);
                 if (_coverage.Texture != null) _material.SetTexture("_WeatherCover", _coverage.Texture);
