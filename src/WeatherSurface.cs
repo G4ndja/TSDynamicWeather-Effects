@@ -16,6 +16,8 @@ namespace TSDynamicWeatherEffects
         private static readonly int SnowLayer = Shader.PropertyToID("_TSWeatherSnowLayer");
         private static readonly int SnowFocus = Shader.PropertyToID("_WeatherSnowFocus");
         private static readonly int Deferred = Shader.PropertyToID("_WeatherDeferred");
+        private static readonly int BaseAlbedo = Shader.PropertyToID("_TSWeatherBaseAlbedo");
+        private static readonly int Indirect = Shader.PropertyToID("_TSWeatherIndirect");
         private static readonly int DropsCopy = Shader.PropertyToID("_TSWeatherDropsCopy");
         private static readonly int Region = Shader.PropertyToID("_WeatherRegion");
         private static readonly int Params = Shader.PropertyToID("_WeatherParams");
@@ -120,7 +122,7 @@ namespace TSDynamicWeatherEffects
                 _camera = camera;
                 _surfaceHdr = camera.allowHDR;
                 _snowEvent = snowEvent;
-                _material.SetFloat(Deferred, deferred ? 1f : 0f);
+                _material.SetFloat(Deferred, deferred ? (_surfaceHdr ? 2f : 1f) : 0f);
                 RecordSurfacePass();
                 _dropWidth = _dropHeight = 0;
             }
@@ -154,11 +156,20 @@ namespace TSDynamicWeatherEffects
             _snow.GetTemporaryRT(SnowLayer, -1, -1, 0, FilterMode.Point, RenderTextureFormat.ARGB32,
                 RenderTextureReadWrite.Linear);
             if (deferred)
+            {
+                if (_surfaceHdr)
+                {
+                    _snow.SetGlobalTexture(BaseAlbedo, BuiltinRenderTextureType.GBuffer0);
+                    _snow.SetGlobalTexture(Indirect, BuiltinRenderTextureType.CameraTarget);
+                }
                 _snow.Blit(BuiltinRenderTextureType.GBuffer2, SnowLayer, _material, 2);
+            }
             else
                 _snow.Blit(BuiltinRenderTextureType.CameraTarget, SnowLayer, _material, 2);
             _snow.SetRenderTarget(SnowLayer);
             MaskMiniatures();
+            // HDR stores indirect diffuse in the camera target before the deferred light pass.
+            if (deferred && _surfaceHdr) _snow.Blit(SnowLayer, BuiltinRenderTextureType.CameraTarget, _material, 6);
             // Preserve the game's occlusion, lighting and normal maps. Only shallow grooves
             // bridged by snow need a replacement normal.
             _snow.Blit(SnowLayer, deferred ? BuiltinRenderTextureType.GBuffer0 : BuiltinRenderTextureType.CameraTarget, _material, 4);

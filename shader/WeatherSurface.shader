@@ -13,6 +13,9 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
             #include "UnityCG.cginc"
 
             sampler2D _MainTex, _WeatherNoise, _WeatherCover;
+            sampler2D _TSWeatherBaseAlbedo, _TSWeatherIndirect;
+            // Leave headroom for skylight and grain on sunlit snow.
+            static const half3 SnowTint = half3(0.76, 0.80, 0.84);
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
             float4 _MainTex_TexelSize;
             float4x4 _WeatherInvProjection, _WeatherCameraToWorld;
@@ -117,10 +120,11 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 // Compare each roof probe to the plane at the probe, so the uphill half of a
                 // thatched tile doesn't count as a ceiling over the downhill half.
                 float y00 = worldY + dot(baseCell - grid, rise);
-                float3 c00 = EvalCellExposure(baseCell, y00);
-                float3 c10 = EvalCellExposure(baseCell + float2(1.0, 0.0), y00 + rise.x);
-                float3 c01 = EvalCellExposure(baseCell + float2(0.0, 1.0), y00 + rise.y);
-                float3 c11 = EvalCellExposure(baseCell + float2(1.0, 1.0), y00 + rise.x + rise.y);
+                // Never extrapolate below the fragment: ground below a branch isn't a roof.
+                float3 c00 = EvalCellExposure(baseCell, max(worldY, y00));
+                float3 c10 = EvalCellExposure(baseCell + float2(1.0, 0.0), max(worldY, y00 + rise.x));
+                float3 c01 = EvalCellExposure(baseCell + float2(0.0, 1.0), max(worldY, y00 + rise.y));
+                float3 c11 = EvalCellExposure(baseCell + float2(1.0, 1.0), max(worldY, y00 + rise.x + rise.y));
                 return lerp(lerp(c00, c10, t.x), lerp(c01, c11, t.x), t.y);
             }
 
@@ -148,7 +152,8 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 float hb = dot(_WeatherCameraToWorld[1].xyz, b);
                 float reach = max(dot(a,a), dot(b,b));
                 return level * (1.0 - smoothstep(0.02, 0.055, abs(ha - hb)))
-                     * smoothstep(-0.018, 0.0, min(ha, hb))
+                     // The top pixel of a vertical seam is level with the adjoining tile.
+                     * smoothstep(-0.004, 0.0, min(ha, hb))
                      * (1.0 - smoothstep(0.05, 0.09, max(ha, hb)))
                      * (1.0 - smoothstep(0.04, 0.09, reach));
             }
@@ -177,6 +182,10 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                         float2 stepUv = radius * _WeatherDepthStep.zw;
                         fill = max(ShallowGroove(uv, float2(stepUv.x, 0.0), center),
                                    ShallowGroove(uv, float2(0.0, stepUv.y), center));
+                        // At a four-tile junction both axis pairs can land in the grooves.
+                        [branch] if (fill < 0.99)
+                            fill = max(fill, max(ShallowGroove(uv, stepUv, center),
+                                                 ShallowGroove(uv, float2(stepUv.x, -stepUv.y), center)));
                         n = lerp(n, float3(0,1,0), fill);
                     }
                 }
@@ -209,7 +218,17 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 float patches = smoothstep(threshold - 0.2, threshold + 0.2, amount);
                 float cover = lerp(amount, patches, 0.65) * upward;
                 brightness *= 0.93 + 0.14 * grain;
-                return half4(cover, brightness, fill * cover, 0);
+                // HDR deferred has already accumulated indirect diffuse. Estimate the local
+                // irradiance before changing albedo. Keep dark crevices dark and bound emissive inputs.
+                half indirect = 0.0;
+                if (_WeatherDeferred > 1.5 && cover > 0.0)
+                {
+                    const float3 weights = float3(0.2126, 0.7152, 0.0722);
+                    float3 albedo = tex2Dlod(_TSWeatherBaseAlbedo, float4(uv, 0, 0)).rgb;
+                    float3 baked = tex2Dlod(_TSWeatherIndirect, float4(uv, 0, 0)).rgb;
+                    indirect = saturate(dot(baked, weights) / max(0.06, dot(albedo, weights)));
+                }
+                return half4(cover, brightness, fill * cover, indirect);
             }
 
             // Wide-baseline symmetric depth normal (spans ~5 pixels across 1-pixel tile bevel seams and
@@ -420,7 +439,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
             half4 SnowAlbedo(Varyings input) : SV_Target
             {
                 half2 snow = tex2D(_MainTex, input.colorUv).rg;
-                return half4(half3(0.91, 0.96, 1.0) * snow.g, 0.94 * snow.r);
+                return half4(SnowTint * snow.g, 0.94 * snow.r);
             }
             ENDCG
         }
@@ -438,6 +457,24 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 half fill = tex2D(_MainTex, input.colorUv).b;
                 clip(fill - 0.001);
                 return half4(0.5, 1.0, 0.5, fill);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "SNOW_INDIRECT"
+            Blend One One
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex WeatherVertex
+            #pragma fragment SnowIndirect
+            half4 SnowIndirect(Varyings input) : SV_Target
+            {
+                half4 snow = tex2D(_MainTex, input.colorUv);
+                half3 original = tex2D(_TSWeatherBaseAlbedo, input.colorUv).rgb;
+                half3 delta = SnowTint * snow.g - original;
+                return half4(delta * (0.94 * snow.r * snow.a), 0);
             }
             ENDCG
         }

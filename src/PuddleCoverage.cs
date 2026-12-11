@@ -108,7 +108,8 @@ namespace TSDynamicWeatherEffects
                     Vector3 heights = sample(position.x + 0.5f, position.y + 0.5f);
                     if (!cell.Sampled || cell.Position != position || !SameHeights(cell.Heights, heights))
                     {
-                        cell.Heights = heights;
+                        cell = new Cell { Position = position, Heights = heights, Sampled = true,
+                            SampledAt = cell.Sampled && cell.Position == position ? cell.SampledAt : now };
                         _dirty = true;
                     }
                 }

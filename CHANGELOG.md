@@ -1,3 +1,15 @@
+## v0.7.2
+
+### English
+
+- Snow follows the surface of each tile and catches the scene lighting. Fine details stay sharp, and snow fills narrow seams between level tiles.
+- Moving the camera past trees no longer makes entire branches or patches of ground abruptly lose their snow. Construction tiles still shelter the areas below them.
+
+### Русский
+
+- Снег повторяет рельеф плиток и реагирует на освещение сцены. Мелкие детали остаются чёткими, а узкие стыки между плитками на одной высоте заполняются снегом.
+- При движении камеры снег больше не пропадает разом с целых веток и участков земли под деревьями. Строительные плитки по-прежнему укрывают всё, что находится под ними.
+
 ## v0.7.1
 
 ### English

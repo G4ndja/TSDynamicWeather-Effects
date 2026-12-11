@@ -15,7 +15,7 @@ GM-controlled multiplayer **Rain** and **Snow** weather mod for **TaleSpire** (B
 ### Features
 - **GM-Controlled Multiplayer Sync**: Only the Game Master can change board weather; all players on the board automatically receive the active weather over Photon, and each board remembers its own weather.
 - **Rain & Snow with Wind Presets**: Choose `Light`, `Moderate`, or `Heavy` precipitation paired with `Calm`, `Breeze`, or `Gale` wind, with smooth crossfades or one-click instant apply.
-- **Snow cover** gradually spreads across exposed ground, pitched roofs, and the tops of props. Miniatures and their bases stay clear. Snow builds up faster in heavy snowfall and melts faster in rain.
+- **Snow cover** builds up on open ground, pitched roofs, and props. Roof tiles shelter the ground below, while trees and other props let snow reach it. Miniatures and their bases stay clear. Heavy snowfall speeds up accumulation, and rain speeds up melting.
 - **Roof & Board-Cut Shelter**: Precipitation, indoor sound, and surface wetness respect roofs, ceilings, and TaleSpire's active cut/hide volumes — rooms stay dry even when roofs are sliced away.
 - **Smooth Puddles, Splashes & Lens Droplets**: Natural Perlin puddles with animated raindrop ripples, ground splashes on exposed surfaces, and crystal-clear water droplets sliding down the camera lens outdoors.
 - **Overcast Sky & Native Rain Audio**: Softens harsh sunlight and shadows during rain/snow and plays TaleSpire's built-in rain ambience with a personal volume slider for every player.
@@ -38,7 +38,7 @@ Licensed under the **[MIT License](https://github.com/G4ndja/TSDynamicWeather-Ef
 ### Возможности
 - **Управление от мастера и сетевая синхронизация**: менять погоду на доске может только ГМ — все игроки автоматически получают установленную погоду через Photon, а выбранный режим сохраняется отдельно для каждой доски.
 - **Дождь, снег и ветер**: три уровня интенсивности (`Light`, `Moderate`, `Heavy`) и три режима ветра (`Calm`, `Breeze`, `Gale`) с плавными переходами и кнопкой мгновенного применения.
-- **Снежный покров** постепенно появляется на открытой земле, скатах крыш и верхних гранях предметов. Миниатюры и подставки остаются чистыми. Сильный снегопад ускоряет накопление снега, а дождь ускоряет таяние.
+- **Снежный покров** постепенно появляется на открытой земле, скатах крыш и предметах. Плитки крыши защищают землю от снега, а деревья и другие декоративные объекты пропускают его. Миниатюры и подставки остаются чистыми. Сильный снегопад ускоряет накопление снега, а дождь ускоряет таяние.
 - **Учёт крыш и среза доски**: осадки, намокание и звук учитывают перекрытия и активный срез TaleSpire — помещения остаются сухими даже со скрытой крышей.
 - **Сглаженные лужи, брызги и капли на камере**: ровные процедурные лужи с кругами на воде, брызги на открытых поверхностях и прозрачные капли на объективе под открытым небом.
 - **Пасмурный свет и штатный звук дождя**: мягкое приглушение солнца и теней в непогоду и воспроизведение встроенного аудио дождя с личным ползунком громкости у каждого игрока.
