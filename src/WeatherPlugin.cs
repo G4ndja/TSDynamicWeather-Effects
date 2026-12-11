@@ -12,7 +12,7 @@ namespace TSDynamicWeatherEffects
     {
         public const string PluginGuid = "com.g4ndja.talespire.dynamicweather";
         public const string PluginName = "TSDynamicWeatherEffects";
-        public const string PluginVersion = "0.7.1";
+        public const string PluginVersion = "0.7.2";
 
         private ConfigEntry<KeyboardShortcut> _shortcut;
         private ConfigEntry<float> _rainVolume;
@@ -27,7 +27,7 @@ namespace TSDynamicWeatherEffects
         private PrecipitationMask _precipitation;
         private readonly WeatherTransitions _transitions = new WeatherTransitions();
         private readonly RainLighting _lighting = new RainLighting();
-        private Func<float, float, Vector2> _surfaceSampler;
+        private Func<float, float, Vector3> _surfaceSampler;
         private RainAudio _rainAudio;
         private WeatherSurface _surface;
         private float _nextCoverCheck;

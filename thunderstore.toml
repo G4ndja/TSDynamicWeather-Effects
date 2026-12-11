@@ -4,7 +4,7 @@ schemaVersion = "0.0.1"
 [package]
 namespace = "TSModding"
 name = "TSDynamicWeatherEffects"
-versionNumber = "0.7.1"
+versionNumber = "0.7.2"
 description = "Vibecoded GM-controlled multiplayer weather for TaleSpire with gradual snow cover, wind presets, rain splashes, puddles, lens droplets, overcast skies, and native rain audio."
 websiteUrl = "https://github.com/G4ndja/TSDynamicWeather-Effects"
 containsNsfwContent = false

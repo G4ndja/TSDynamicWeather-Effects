@@ -13,7 +13,9 @@ namespace TSDynamicWeatherEffects
         private const CameraEvent SurfaceEvent = CameraEvent.BeforeForwardAlpha;
         private const CameraEvent DropsEvent = CameraEvent.AfterImageEffects;
         private static readonly int SurfaceCopy = Shader.PropertyToID("_TSWeatherOpaqueCopy");
-        private static readonly int SnowMask = Shader.PropertyToID("_TSWeatherSnowMask");
+        private static readonly int SnowLayer = Shader.PropertyToID("_TSWeatherSnowLayer");
+        private static readonly int SnowFocus = Shader.PropertyToID("_WeatherSnowFocus");
+        private static readonly int Deferred = Shader.PropertyToID("_WeatherDeferred");
         private static readonly int DropsCopy = Shader.PropertyToID("_TSWeatherDropsCopy");
         private static readonly int Region = Shader.PropertyToID("_WeatherRegion");
         private static readonly int Params = Shader.PropertyToID("_WeatherParams");
@@ -23,6 +25,7 @@ namespace TSDynamicWeatherEffects
         private static readonly int CameraToWorld = Shader.PropertyToID("_WeatherCameraToWorld");
         private static readonly int DropAspect = Shader.PropertyToID("_WeatherDropInvAspect");
         private readonly CommandBuffer _surfaces = new CommandBuffer { name = "TaleSpire weather on opaque surfaces" };
+        private readonly CommandBuffer _snow = new CommandBuffer { name = "TaleSpire snow on board materials" };
         private readonly CommandBuffer _droplets = new CommandBuffer { name = "TaleSpire screen droplets" };
         private readonly PuddleCoverage _coverage = new PuddleCoverage();
         private readonly ScreenDroplets _screenDrops = new ScreenDroplets();
@@ -31,11 +34,10 @@ namespace TSDynamicWeatherEffects
         private readonly Material _material;
         private readonly Texture2D _noise;
         private readonly Func<List<Renderer>> _collectMiniatures;
-        private readonly RenderTextureFormat _snowFormat = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RG16)
-            ? RenderTextureFormat.RG16 : RenderTextureFormat.ARGB32;
         private readonly Plane[] _planes = new Plane[6];
         private Camera _camera;
-        private bool _snowRecorded;
+        private CameraEvent _snowEvent;
+        private bool _snowAttached;
         private bool _surfaceHdr;
         private bool _surfaceAttached;
         private bool _dropsAttached;
@@ -100,7 +102,7 @@ namespace TSDynamicWeatherEffects
                 Mathf.Lerp(Mathf.PerlinNoise(x, y - span), Mathf.PerlinNoise(x - span, y - span), blendU), blendV);
         }
 
-        public void Update(Camera camera, Vector3 focus, Func<float, float, Vector2> sampleSurface,
+        public void Update(Camera camera, Vector3 focus, Func<float, float, Vector3> sampleSurface,
             in WeatherFrame frame, bool sheltered, in WeatherState state)
         {
             float rainStrength = frame.RainStrength;
@@ -110,44 +112,58 @@ namespace TSDynamicWeatherEffects
             _snowCover = frame.SnowCover;
             if (_camera == null) _openSky = sheltered ? 0f : 1f;
             _openSky = Mathf.MoveTowards(_openSky, sheltered ? 0f : 1f, Time.unscaledDeltaTime * 0.9f);
-            if (_camera != camera || _surfaceHdr != camera.allowHDR)
+            bool deferred = camera.actualRenderingPath == RenderingPath.DeferredShading;
+            CameraEvent snowEvent = deferred ? CameraEvent.BeforeLighting : SurfaceEvent;
+            if (_camera != camera || _surfaceHdr != camera.allowHDR || _snowEvent != snowEvent)
             {
                 Detach();
                 _camera = camera;
                 _surfaceHdr = camera.allowHDR;
-                RecordSurfacePass(false);
+                _snowEvent = snowEvent;
+                _material.SetFloat(Deferred, deferred ? 1f : 0f);
+                RecordSurfacePass();
                 _dropWidth = _dropHeight = 0;
             }
-            bool hasDepth = camera.actualRenderingPath == RenderingPath.DeferredShading ||
-                (camera.depthTextureMode & DepthTextureMode.Depth) != 0;
-            bool needsSurface = hasDepth && _coverage.Texture != null && (_wetness > 0f || _puddles > 0f || _snowCover > 0f);
-            if (needsSurface) _coverage.Update(focus, sampleSurface);
-            SetPass(SurfaceEvent, _surfaces, needsSurface, ref _surfaceAttached);
+            bool hasDepth = deferred || (camera.depthTextureMode & DepthTextureMode.Depth) != 0;
+            bool canDraw = hasDepth && _coverage.Texture != null;
+            bool rain = canDraw && (_wetness > 0f || _puddles > 0f);
+            bool snow = canDraw && _snowCover > 0f;
+            if (rain || snow) _coverage.Update(focus, sampleSurface);
+            SetPass(_snowEvent, _snow, snow, ref _snowAttached);
+            SetPass(SurfaceEvent, _surfaces, rain, ref _surfaceAttached);
             float spawnDrops = (state.LensDroplets && !sheltered) ? rainStrength * _openSky : 0f;
             bool visibleDrops = _screenDrops.Update(Time.unscaledDeltaTime, spawnDrops, Mathf.Max(0.01f, camera.aspect));
             if (visibleDrops) PrepareDropsPass(camera);
             SetPass(DropsEvent, _droplets, visibleDrops, ref _dropsAttached);
         }
 
-        private void RecordSurfacePass(bool snow)
+        private void RecordSurfacePass()
         {
             _surfaces.Clear();
-            _snowRecorded = snow;
             _surfaces.GetTemporaryRT(SurfaceCopy, -1, -1, 0, FilterMode.Bilinear,
                 _surfaceHdr ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default);
             _surfaces.Blit(BuiltinRenderTextureType.CameraTarget, SurfaceCopy);
-            if (snow)
-            {
-                // Coverage and premultiplied snow brightness share a single filterable texture.
-                _surfaces.GetTemporaryRT(SnowMask, -1, -1, 0, FilterMode.Bilinear,
-                    _snowFormat, RenderTextureReadWrite.Linear);
-                _surfaces.Blit(SurfaceCopy, SnowMask, _material, 2);
-                _surfaces.SetRenderTarget(SnowMask);
-                MaskMiniatures();
-            }
             _surfaces.Blit(SurfaceCopy, BuiltinRenderTextureType.CameraTarget, _material, 0);
-            if (snow) _surfaces.ReleaseTemporaryRT(SnowMask);
             _surfaces.ReleaseTemporaryRT(SurfaceCopy);
+        }
+
+        private void RecordSnowPass()
+        {
+            _snow.Clear();
+            bool deferred = _snowEvent == CameraEvent.BeforeLighting;
+            _snow.GetTemporaryRT(SnowLayer, -1, -1, 0, FilterMode.Point, RenderTextureFormat.ARGB32,
+                RenderTextureReadWrite.Linear);
+            if (deferred)
+                _snow.Blit(BuiltinRenderTextureType.GBuffer2, SnowLayer, _material, 2);
+            else
+                _snow.Blit(BuiltinRenderTextureType.CameraTarget, SnowLayer, _material, 2);
+            _snow.SetRenderTarget(SnowLayer);
+            MaskMiniatures();
+            // Preserve the game's occlusion, lighting and normal maps. Only shallow grooves
+            // bridged by snow need a replacement normal.
+            _snow.Blit(SnowLayer, deferred ? BuiltinRenderTextureType.GBuffer0 : BuiltinRenderTextureType.CameraTarget, _material, 4);
+            if (deferred) _snow.Blit(SnowLayer, BuiltinRenderTextureType.GBuffer2, _material, 5);
+            _snow.ReleaseTemporaryRT(SnowLayer);
         }
 
         private void MaskMiniatures()
@@ -169,7 +185,7 @@ namespace TSDynamicWeatherEffects
 
                 int count = mesh.subMeshCount;
                 for (int submesh = 0; submesh < count; ++submesh)
-                    _surfaces.DrawRenderer(renderer, _material, submesh, 3);
+                    _snow.DrawRenderer(renderer, _material, submesh, 3);
             }
         }
 
@@ -206,18 +222,19 @@ namespace TSDynamicWeatherEffects
         private void PrepareCamera(Camera camera)
         {
             if (camera != _camera) return;
-            if (_surfaceAttached)
+            if (_surfaceAttached || _snowAttached)
             {
                 _material.SetMatrix(Projection, GL.GetGPUProjectionMatrix(camera.projectionMatrix, false).inverse);
                 _material.SetMatrix(CameraToWorld, camera.cameraToWorldMatrix);
                 _material.SetVector(Region, _coverage.Texture == null ? Vector4.zero : _coverage.Region);
+                _material.SetVector(SnowFocus, _coverage.SnowFocus);
                 _material.SetVector(Params, new Vector4(_wetness, _ripples, Time.unscaledTime, _snowCover));
                 float pixelX = 1f / Mathf.Max(1, camera.scaledPixelWidth);
                 float pixelY = 1f / Mathf.Max(1, camera.scaledPixelHeight);
                 _material.SetVector(DepthStep, new Vector4(2.5f * pixelX, 2.5f * pixelY, pixelX, pixelY));
                 _material.SetFloat(Puddles, _puddles);
                 // Revisit moving, newly loaded and polymorphed figures just before the board camera renders.
-                if (_snowCover > 0f || _snowRecorded) RecordSurfacePass(_snowCover > 0f);
+                if (_snowAttached) RecordSnowPass();
             }
             if (_dropsAttached)
                 _material.SetFloat(DropAspect, 1f / Mathf.Max(0.01f, camera.aspect));
@@ -225,6 +242,7 @@ namespace TSDynamicWeatherEffects
 
         private void Detach()
         {
+            SetPass(_snowEvent, _snow, false, ref _snowAttached);
             SetPass(SurfaceEvent, _surfaces, false, ref _surfaceAttached);
             SetPass(DropsEvent, _droplets, false, ref _dropsAttached);
             _camera = null;
@@ -234,7 +252,7 @@ namespace TSDynamicWeatherEffects
         {
             Detach();
             _surfaces.Clear();
-            _snowRecorded = false;
+            _snow.Clear();
             _coverage.Clear();
             _screenDrops.ClearImmediate();
             _wetness = _ripples = _puddles = _snowCover = _openSky = 0f;
@@ -245,6 +263,7 @@ namespace TSDynamicWeatherEffects
             Camera.onPreRender -= PrepareCamera;
             Detach();
             _surfaces.Release();
+            _snow.Release();
             _droplets.Release();
             _screenDrops.Dispose();
             _coverage.Dispose();

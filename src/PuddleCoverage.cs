@@ -6,7 +6,7 @@ namespace TSDynamicWeatherEffects
 {
     internal sealed class PuddleCoverage : IDisposable
     {
-        public static readonly Vector2 NoSurface = new Vector2(-1000000f, -1000000f);
+        public static readonly Vector3 NoSurface = new Vector3(-1000000f, -1000000f, -1000000f);
         private const int Side = 48;
         private const int FillSamplesPerFrame = 12;
         private const int TrickleVerifyPerFrame = 2;
@@ -16,12 +16,13 @@ namespace TSDynamicWeatherEffects
         private struct Cell
         {
             public Vector2Int Position;
-            public Vector2 Heights;
+            public Vector3 Heights;
+            public float SampledAt;
             public bool Sampled;
         }
 
         private readonly Cell[] _cache = new Cell[Side * Side];
-        private readonly Vector2[] _pixels = new Vector2[Side * Side];
+        private readonly Vector4[] _pixels = new Vector4[Side * Side];
         private readonly Vector2Int[] _scanOrder = MakeScanOrder();
         private Vector2Int _origin;
         private Vector2Int _anchor;
@@ -33,11 +34,12 @@ namespace TSDynamicWeatherEffects
 
         public Texture2D Texture { get; }
         public Vector4 Region => new Vector4(_origin.x, _origin.y, Side, 1f / Side);
+        public Vector4 SnowFocus { get; private set; }
 
         public PuddleCoverage()
         {
-            if (!SystemInfo.SupportsTextureFormat(TextureFormat.RGFloat)) return;
-            Texture = new Texture2D(Side, Side, TextureFormat.RGFloat, false, true)
+            if (!SystemInfo.SupportsTextureFormat(TextureFormat.RGBAFloat)) return;
+            Texture = new Texture2D(Side, Side, TextureFormat.RGBAFloat, false, true)
             {
                 name = "Weather surface heights",
                 hideFlags = HideFlags.DontSave,
@@ -62,10 +64,13 @@ namespace TSDynamicWeatherEffects
         private ref Cell At(Vector2Int position) =>
             ref _cache[Modulo(position.y) * Side + Modulo(position.x)];
 
-        public void Update(Vector3 focus, Func<float, float, Vector2> sample)
+        public void Update(Vector3 focus, Func<float, float, Vector3> sample)
         {
             if (Texture == null) return;
             float now = Time.unscaledTime;
+            // End the snow falloff inside the overlap of two consecutive cache windows.
+            const float outer = Side / 2 - AnchorStep - 1;
+            SnowFocus = new Vector4(focus.x, focus.z, outer - 7f, outer);
             var anchor = new Vector2Int(Mathf.FloorToInt(focus.x / AnchorStep) * AnchorStep,
                 Mathf.FloorToInt(focus.z / AnchorStep) * AnchorStep);
             bool moved = !_placed || anchor != _anchor;
@@ -85,8 +90,8 @@ namespace TSDynamicWeatherEffects
                 Vector2Int position = _origin + _scanOrder[_fillCursor++];
                 ref Cell cell = ref At(position);
                 if (cell.Sampled && cell.Position == position) continue;
-                Vector2 heights = sample(position.x + 0.5f, position.y + 0.5f);
-                cell = new Cell { Position = position, Heights = heights, Sampled = true };
+                Vector3 heights = sample(position.x + 0.5f, position.y + 0.5f);
+                cell = new Cell { Position = position, Heights = heights, SampledAt = now, Sampled = true };
                 _dirty = true;
                 filled++;
             }
@@ -100,10 +105,10 @@ namespace TSDynamicWeatherEffects
                     Vector2Int position = _origin + _scanOrder[_verifyCursor];
                     _verifyCursor = (_verifyCursor + 1) % _scanOrder.Length;
                     ref Cell cell = ref At(position);
-                    Vector2 heights = sample(position.x + 0.5f, position.y + 0.5f);
+                    Vector3 heights = sample(position.x + 0.5f, position.y + 0.5f);
                     if (!cell.Sampled || cell.Position != position || !SameHeights(cell.Heights, heights))
                     {
-                        cell = new Cell { Position = position, Heights = heights, Sampled = true };
+                        cell.Heights = heights;
                         _dirty = true;
                     }
                 }
@@ -115,7 +120,8 @@ namespace TSDynamicWeatherEffects
             {
                 Vector2Int pos = _origin + new Vector2Int(i % Side, i / Side);
                 ref Cell cell = ref At(pos);
-                _pixels[i] = cell.Sampled && cell.Position == pos ? cell.Heights : NoSurface;
+                Vector3 heights = cell.Sampled && cell.Position == pos ? cell.Heights : NoSurface;
+                _pixels[i] = new Vector4(heights.x, heights.y, heights.z, cell.SampledAt);
             }
             Texture.SetPixelData(_pixels, 0);
             Texture.Apply(false, false);
@@ -123,8 +129,8 @@ namespace TSDynamicWeatherEffects
             _dirty = false;
         }
 
-        private static bool SameHeights(Vector2 a, Vector2 b) =>
-            Mathf.Abs(a.x - b.x) <= 0.002f && Mathf.Abs(a.y - b.y) <= 0.002f;
+        private static bool SameHeights(Vector3 a, Vector3 b) =>
+            Mathf.Abs(a.x - b.x) <= 0.002f && Mathf.Abs(a.y - b.y) <= 0.002f && Mathf.Abs(a.z - b.z) <= 0.002f;
 
         public void Clear()
         {

@@ -12,12 +12,12 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
         CGINCLUDE
             #include "UnityCG.cginc"
 
-            sampler2D _MainTex, _WeatherNoise, _WeatherCover, _TSWeatherSnowMask;
+            sampler2D _MainTex, _WeatherNoise, _WeatherCover;
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
             float4 _MainTex_TexelSize;
             float4x4 _WeatherInvProjection, _WeatherCameraToWorld;
-            float4 _WeatherRegion, _WeatherParams, _WeatherDepthStep;
-            float _WeatherPuddles, _WeatherSnowLightScale;
+            float4 _WeatherRegion, _WeatherParams, _WeatherDepthStep, _WeatherSnowFocus;
+            float _WeatherPuddles, _WeatherSnowLightScale, _WeatherDeferred;
 
             struct Varyings
             {
@@ -87,7 +87,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
             {
                 float2 uv = (cellIndex + 0.5) * _WeatherRegion.w;
                 if (any(uv < 0.0) || any(uv >= 1.0)) return 0.0;
-                float2 heights = tex2Dlod(_WeatherCover, float4(uv, 0.0, 0.0)).rg;
+                float4 heights = tex2Dlod(_WeatherCover, float4(uv, 0.0, 0.0));
                 float wetExp = heights.x > -500000.0
                     ? 1.0 - smoothstep(0.14, 0.34, abs(worldY - heights.x))
                     : 0.0;
@@ -102,8 +102,10 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                         ? 1.0 - smoothstep(0.05, 0.13, dh)
                         : 1.0 - smoothstep(0.16, 0.30, -dh);
                 }
-                // An overhang blocks snow below it. Small objects above the sampled ground still collect snow.
-                float shelter = smoothstep(0.14, 0.34, heights.x - worldY);
+                // Only solid construction tiles shelter the snow. A prop's collision hull
+                // is not a ceiling. Fade newly probed columns in as the camera moves.
+                float shelter = smoothstep(0.16, 0.40, heights.z - worldY)
+                              * smoothstep(0.0, 0.55, _WeatherParams.z - heights.w);
                 return float3(wetExp, puddleExp, shelter);
             }
 
@@ -122,7 +124,8 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 return lerp(lerp(c00, c10, t.x), lerp(c01, c11, t.x), t.y);
             }
 
-            float3 SnowTangent(float2 uv, float2 offset, float3 center)
+            // Forward cameras have no G-buffer. Use the nearest depth baseline only on that path.
+            float3 ForwardTangent(float2 uv, float2 offset, float3 center)
             {
                 float3 a = center - ViewPosition(uv - offset, SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv - offset));
                 float3 b = ViewPosition(uv + offset, SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv + offset)) - center;
@@ -131,60 +134,82 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 return da > 9.0 * db ? b : (db > 9.0 * da ? a : a + b);
             }
 
-            half4 SnowMaskFragment(Varyings input) : SV_Target
+            float ShallowGroove(float2 uv, float2 offset, float3 center)
+            {
+                // Both neighbours must be nearly horizontal, level with one another, and
+                // just above the current pixel. A ledge, wall or single silhouette fails.
+                float up0 = tex2Dlod(_MainTex, float4(uv - offset, 0, 0)).g * 2.0 - 1.0;
+                float up1 = tex2Dlod(_MainTex, float4(uv + offset, 0, 0)).g * 2.0 - 1.0;
+                float level = smoothstep(0.78, 0.96, min(up0, up1));
+                [branch] if (level <= 0.0) return 0.0;
+                float3 a = ViewPosition(uv - offset, SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv - offset)) - center;
+                float3 b = ViewPosition(uv + offset, SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv + offset)) - center;
+                float ha = dot(_WeatherCameraToWorld[1].xyz, a);
+                float hb = dot(_WeatherCameraToWorld[1].xyz, b);
+                float reach = max(dot(a,a), dot(b,b));
+                return level * (1.0 - smoothstep(0.02, 0.055, abs(ha - hb)))
+                     * smoothstep(-0.018, 0.0, min(ha, hb))
+                     * (1.0 - smoothstep(0.05, 0.09, max(ha, hb)))
+                     * (1.0 - smoothstep(0.04, 0.09, reach));
+            }
+
+            half4 SnowFragment(Varyings input) : SV_Target
             {
                 float2 uv = input.depthUv;
                 float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv);
                 if (!HasSurface(depth)) return 0;
-
-                // Per-pixel baselines in view space avoid 2x2 derivative steps and large board coordinates.
                 float3 center = ViewPosition(uv, depth);
-                float3 dx = SnowTangent(uv, float2(2.0 * _WeatherDepthStep.z, 0.0), center);
-                float3 dy = SnowTangent(uv, float2(0.0, 2.0 * _WeatherDepthStep.w), center);
-                float3 n = cross(dx, dy);
-                n *= rsqrt(max(dot(n,n), 1e-20));
-                n *= dot(n, -center) < 0.0 ? -1.0 : 1.0;
-                n = mul((float3x3)_WeatherCameraToWorld, n);
-                float upward = smoothstep(0.28, 0.73, n.y);
+                float3 source = tex2Dlod(_MainTex, float4(input.colorUv, 0, 0)).rgb;
+                float3 n;
+                float brightness = 1.0;
+                float fill = 0.0;
+                [branch] if (_WeatherDeferred > 0.5)
+                {
+                    // GBuffer2 contains the actual world-space normal of this visible fragment.
+                    // No depth differences across adjacent leaves, tiles or LOD silhouettes.
+                    n = source * 2.0 - 1.0;
+                    n *= rsqrt(max(dot(n,n), 1e-8));
+                    [branch] if (n.y < 0.76 && n.y > -0.22)
+                    {
+                        // Probe a fixed board-space width, clamped at very near/far zoom.
+                        float pixelSize = abs(2.0 * center.z * _WeatherInvProjection[1].y * _WeatherDepthStep.w);
+                        float radius = clamp(round(0.045 / max(1e-5, pixelSize)), 1.0, 6.0);
+                        float2 stepUv = radius * _WeatherDepthStep.zw;
+                        fill = max(ShallowGroove(uv, float2(stepUv.x, 0.0), center),
+                                   ShallowGroove(uv, float2(0.0, stepUv.y), center));
+                        n = lerp(n, float3(0,1,0), fill);
+                    }
+                }
+                else
+                {
+                    float3 dx = ForwardTangent(uv, float2(2.0 * _WeatherDepthStep.z, 0.0), center);
+                    float3 dy = ForwardTangent(uv, float2(0.0, 2.0 * _WeatherDepthStep.w), center);
+                    n = cross(dx, dy);
+                    n *= rsqrt(max(dot(n,n), 1e-20));
+                    n *= dot(n, -center) < 0.0 ? -1.0 : 1.0;
+                    n = mul((float3x3)_WeatherCameraToWorld, n);
+                    float light = max(0.0, dot(source, float3(0.2126, 0.7152, 0.0722)));
+                    brightness = lerp(sqrt(saturate(light * _WeatherSnowLightScale)), light, 0.18);
+                }
+                float upward = smoothstep(0.22, 0.76, n.y);
                 float3 world = mul(_WeatherCameraToWorld, float4(center, 1.0)).xyz;
                 float2 boardPos = world.xz - _WeatherRegion.xy;
-                float2 region = boardPos * _WeatherRegion.w;
-                if (upward > 0.0 && all(region >= 0.0) && all(region < 1.0))
+                float2 distance = abs(world.xz - _WeatherSnowFocus.xy);
+                float proximity = 1.0 - smoothstep(_WeatherSnowFocus.z, _WeatherSnowFocus.w, max(distance.x, distance.y));
+                if (upward > 0.0 && proximity > 0.0)
                 {
-                    float2 edge = min(region, 1.0 - region);
-                    float borderFade = saturate(min(edge.x, edge.y) * 16.0);
-                    float2 rise = -n.xz / max(n.y, 0.4);
-                    upward *= 1.0 - SampleSmoothExposure(boardPos, world.y, rise).z * borderFade;
+                    float2 rise = -n.xz / max(n.y, 0.4) * (1.0 - smoothstep(0.85, 0.98, n.y));
+                    upward *= 1.0 - SampleSmoothExposure(boardPos, world.y, rise).z * proximity;
                 }
-                // The pattern is anchored to the board. Store its brightness premultiplied so
-                // dark seams are filtered with the snow, without smearing the scene or the models.
+                // Trilinear mip selection for the world-space grain, at the native pixel resolution.
                 float drift = tex2D(_WeatherNoise, world.xz * 0.085).r;
                 float grain = tex2D(_WeatherNoise, world.xz * 1.37 + 0.31).r;
                 float threshold = clamp(0.5 + (drift - 0.5) * 1.5 + (grain - 0.5) * 0.55, 0.2, 0.8);
                 float amount = _WeatherParams.w;
                 float patches = smoothstep(threshold - 0.2, threshold + 0.2, amount);
                 float cover = lerp(amount, patches, 0.65) * upward;
-                half3 scene = tex2D(_MainTex, input.colorUv).rgb;
-                half light = max(0.0, dot(scene, half3(0.2126, 0.7152, 0.0722)));
-                half brightness = lerp(sqrt(saturate(light * _WeatherSnowLightScale)), light, 0.18);
                 brightness *= 0.93 + 0.14 * grain;
-                // Reserve zero for miniature silhouettes and sky. Walls can still have antialiased edges.
-                return half4((1.0 + 254.0 * cover) / 255.0, saturate(brightness) * cover, 0, 0);
-            }
-
-            half4 ApplySnow(half4 scene, float2 uv)
-            {
-                if (tex2Dlod(_TSWeatherSnowMask, float4(uv, 0, 0)).r < 0.5 / 255.0) return scene;
-                // Four bilinear taps form a tent filter. Only the snow mask is filtered, never the scene.
-                float2 h = _WeatherDepthStep.zw * 0.55;
-                float2 v = float2(h.x, -h.y);
-                float2 mask = 0.25 * (tex2Dlod(_TSWeatherSnowMask, float4(uv + h, 0, 0)).rg
-                                    + tex2Dlod(_TSWeatherSnowMask, float4(uv - h, 0, 0)).rg
-                                    + tex2Dlod(_TSWeatherSnowMask, float4(uv + v, 0, 0)).rg
-                                    + tex2Dlod(_TSWeatherSnowMask, float4(uv - v, 0, 0)).rg);
-                float cover = saturate((255.0 * mask.r - 1.0) / 254.0);
-                scene.rgb += 0.94 * (half3(0.91, 0.96, 1.0) * mask.g - scene.rgb * cover);
-                return scene;
+                return half4(cover, brightness, fill * cover, 0);
             }
 
             // Wide-baseline symmetric depth normal (spans ~5 pixels across 1-pixel tile bevel seams and
@@ -205,9 +230,6 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
             half4 SurfaceFragment(Varyings input) : SV_Target
             {
                 half4 scene = tex2D(_MainTex, input.colorUv);
-                if (_WeatherParams.x <= 0.0 && _WeatherPuddles <= 0.0)
-                    return ApplySnow(scene, input.colorUv);
-
                 float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, input.depthUv);
                 float3 world = WorldPosition(input.depthUv, depth);
                 float3 crossNormal = cross(ddx(world), ddy(world));
@@ -215,21 +237,16 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
 
                 float2 boardPos = world.xz - _WeatherRegion.xy;
                 float2 region = boardPos * _WeatherRegion.w;
-                float snow = _WeatherParams.w;
                 bool inRegion = _WeatherRegion.w > 0.0 && all(region >= 0.0) && all(region < 1.0);
-                if (!inRegion && snow <= 0.0) return scene;
+                if (!inRegion) return scene;
 
                 float3 normal = crossNormal * rsqrt(max(dot(crossNormal, crossNormal), 1e-16));
                 float3 view = normalize(_WorldSpaceCameraPos.xyz - world);
                 normal *= dot(normal, view) < 0.0 ? -1.0 : 1.0;
 
-                float3 exposure = 0.0;
-                if (inRegion)
-                {
-                    float2 edge = min(region, 1.0 - region);
-                    float borderFade = saturate(min(edge.x, edge.y) * 16.0);
-                    exposure = SampleSmoothExposure(boardPos, world.y, 0.0) * borderFade;
-                }
+                float2 edge = min(region, 1.0 - region);
+                float borderFade = saturate(min(edge.x, edge.y) * 16.0);
+                float2 exposure = SampleSmoothExposure(boardPos, world.y, 0.0).xy * borderFade;
 
                 float wet = _WeatherParams.x * exposure.x;
                 float grazing = 1.0 - saturate(dot(normal, view));
@@ -263,7 +280,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                     }
                 }
 
-                return snow > 0.0 ? ApplySnow(scene, input.colorUv) : scene;
+                return scene;
             }
 
         ENDCG
@@ -359,18 +376,18 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
         }
         Pass
         {
-            Name "SNOW_COVERAGE"
+            Name "SNOW_LAYER"
             CGPROGRAM
             #pragma target 3.5
             #pragma vertex WeatherVertex
-            #pragma fragment SnowMaskFragment
+            #pragma fragment SnowFragment
             ENDCG
         }
 
         Pass
         {
             Name "EXCLUDE_MINIATURE"
-            ColorMask RG
+            ColorMask RGB
             CGPROGRAM
             #pragma target 3.5
             #pragma vertex MiniatureVertex
@@ -388,6 +405,39 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv);
                 clip(max(2e-6, abs(depth) * 0.0005) - abs(position.z - depth));
                 return 0;
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "SNOW_ALBEDO"
+            Blend SrcAlpha OneMinusSrcAlpha
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex WeatherVertex
+            #pragma fragment SnowAlbedo
+            half4 SnowAlbedo(Varyings input) : SV_Target
+            {
+                half2 snow = tex2D(_MainTex, input.colorUv).rg;
+                return half4(half3(0.91, 0.96, 1.0) * snow.g, 0.94 * snow.r);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "SNOW_FILLED_GROOVES"
+            Blend SrcAlpha OneMinusSrcAlpha
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex WeatherVertex
+            #pragma fragment SnowGrooveNormal
+            half4 SnowGrooveNormal(Varyings input) : SV_Target
+            {
+                half fill = tex2D(_MainTex, input.colorUv).b;
+                clip(fill - 0.001);
+                return half4(0.5, 1.0, 0.5, fill);
             }
             ENDCG
         }
