@@ -12,7 +12,7 @@ namespace TSDynamicWeatherEffects
     {
         public const string PluginGuid = "com.g4ndja.talespire.dynamicweather";
         public const string PluginName = "TSDynamicWeatherEffects";
-        public const string PluginVersion = "0.6.4";
+        public const string PluginVersion = "0.7.0";
 
         private ConfigEntry<KeyboardShortcut> _shortcut;
         private ConfigEntry<float> _rainVolume;
@@ -27,9 +27,9 @@ namespace TSDynamicWeatherEffects
         private PrecipitationMask _precipitation;
         private readonly WeatherTransitions _transitions = new WeatherTransitions();
         private readonly RainLighting _lighting = new RainLighting();
-        private Func<float, float, Vector2> _puddleSampler;
+        private Func<float, float, Vector2> _surfaceSampler;
         private RainAudio _rainAudio;
-        private RainSurface _rainSurface;
+        private WeatherSurface _surface;
         private float _nextCoverCheck;
         private bool _indoors;
         private bool _audioFailed;
@@ -136,7 +136,7 @@ namespace TSDynamicWeatherEffects
                 if (_shelter == null)
                 {
                     _shelter = new TaleSpireShelter();
-                    _puddleSampler = _shelter.SampleSurface;
+                    _surfaceSampler = _shelter.SampleSurface;
                     _precipitation = new PrecipitationMask(_shelter);
                 }
                 if (!_shelter.BeginFrame()) { StopWeather(); return; }
@@ -164,9 +164,8 @@ namespace TSDynamicWeatherEffects
 
                 _lighting.Apply(frame.RainStrength, frame.SnowStrength, state.OvercastLighting);
 
-                if (state.Mode == WeatherKind.Rain || rainRate > 0f || frame.Puddles > 0f)
-                    UpdateRain(camera, focus, frame, state, state.Mode == WeatherKind.Rain ? (int)state.Tier : -1);
-                else StopRainOnly();
+                UpdateRainAudio(frame, state.Mode == WeatherKind.Rain ? (int)state.Tier : -1);
+                UpdateSurface(camera, focus, frame, state);
             }
             catch (Exception error)
             {
@@ -180,10 +179,9 @@ namespace TSDynamicWeatherEffects
             }
         }
 
-        private void UpdateRain(Camera camera, Vector3 focus, in WeatherFrame frame, WeatherState state, int targetTier)
+        private void UpdateRainAudio(in WeatherFrame frame, int targetTier)
         {
-            float rain = frame.RainStrength;
-            if (targetTier < 0 && rain <= 0f) _rainAudio?.Stop();
+            if (targetTier < 0 && frame.RainStrength <= 0f) _rainAudio?.Stop();
             else if (!_audioFailed)
             {
                 try
@@ -198,17 +196,25 @@ namespace TSDynamicWeatherEffects
                     Logger.LogError(error);
                 }
             }
-            if (_surfaceFailed || (rain <= 0f && frame.Puddles <= 0f)) return;
+        }
+
+        private void UpdateSurface(Camera camera, Vector3 focus, in WeatherFrame frame, WeatherState state)
+        {
+            if (_surfaceFailed) return;
+            if (frame.RainStrength <= 0f && frame.Puddles <= 0f && frame.SnowCover <= 0f)
+            {
+                _surface?.Stop();
+                return;
+            }
             try
             {
-                if (_rainSurface == null) _rainSurface = new RainSurface();
-                _rainSurface.Update(camera, focus, _puddleSampler, rain, frame.Puddles, _indoors,
-                    state.WetSurfaces, state.SplashesAndRipples, state.LensDroplets);
+                if (_surface == null) _surface = new WeatherSurface();
+                _surface.Update(camera, focus, _surfaceSampler, frame, _indoors, state);
             }
             catch (Exception error)
             {
-                _rainSurface?.Dispose();
-                _rainSurface = null;
+                _surface?.Dispose();
+                _surface = null;
                 _surfaceFailed = true;
                 Logger.LogError(error);
             }
@@ -221,17 +227,12 @@ namespace TSDynamicWeatherEffects
             if (!_window.IsOpen) useGUILayout = false;
         }
 
-        private void StopRainOnly()
-        {
-            _rainAudio?.Stop();
-            _rainSurface?.Stop();
-            _audioFailed = _surfaceFailed = false;
-        }
-
         private void StopWeather()
         {
             _lighting.Restore();
-            StopRainOnly();
+            _rainAudio?.Stop();
+            _surface?.Stop();
+            _audioFailed = _surfaceFailed = false;
             _nextCoverCheck = 0f;
             _shelter?.Invalidate();
             _rainEmitter?.Stop();
@@ -254,7 +255,7 @@ namespace TSDynamicWeatherEffects
             _loginBadge?.Dispose();
             _window?.Dispose();
             _rainAudio?.Dispose();
-            _rainSurface?.Dispose();
+            _surface?.Dispose();
             _rainEmitter?.Dispose();
             _snowEmitter?.Dispose();
         }

@@ -39,7 +39,7 @@ namespace TSDynamicWeatherEffects
             if (!SystemInfo.SupportsTextureFormat(TextureFormat.RGFloat)) return;
             Texture = new Texture2D(Side, Side, TextureFormat.RGFloat, false, true)
             {
-                name = "Rain exposed tiles",
+                name = "Weather surface heights",
                 hideFlags = HideFlags.DontSave,
                 filterMode = FilterMode.Point,
                 wrapMode = TextureWrapMode.Clamp
@@ -78,12 +78,11 @@ namespace TSDynamicWeatherEffects
                 _dirty = true;
             }
 
-            // 1. Gentle radial fill for unvisited cells only (avoids initial or periodic raycast bursts).
+            // Each position maps to a unique cache slot until the anchor moves. Scan the window just once.
             int filled = 0;
-            for (int visited = 0; visited < _scanOrder.Length && filled < FillSamplesPerFrame; visited++)
+            while (_fillCursor < _scanOrder.Length && filled < FillSamplesPerFrame)
             {
-                Vector2Int position = _origin + _scanOrder[_fillCursor];
-                _fillCursor = (_fillCursor + 1) % _scanOrder.Length;
+                Vector2Int position = _origin + _scanOrder[_fillCursor++];
                 ref Cell cell = ref At(position);
                 if (cell.Sampled && cell.Position == position) continue;
                 Vector2 heights = sample(position.x + 0.5f, position.y + 0.5f);
@@ -92,7 +91,7 @@ namespace TSDynamicWeatherEffects
                 filled++;
             }
 
-            // 2. When all cells in the window are already known, verify only 2 cells/frame for live board edits
+            // When all cells in the window are already known, verify only 2 cells/frame for live board edits
             // and mark dirty ONLY if tile/roof height actually changed (zero GPU uploads on static boards).
             if (filled == 0)
             {

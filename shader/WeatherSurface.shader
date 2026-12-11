@@ -1,4 +1,4 @@
-Shader "Hidden/TSDynamicWeatherEffects/Rain"
+Shader "Hidden/TSDynamicWeatherEffects/Surface"
 {
     Properties
     {
@@ -67,9 +67,9 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                 return ring * fade * fade;
             }
 
-            // Evaluate per-cell wetness (x) and puddle (y) exposure in [0..1] before bilinearly blending,
+            // Evaluate wetness (x), puddle exposure (y) and overhead shelter (z) before bilinearly blending,
             // so sentinel values (-1e6) never corrupt neighbors and tile boundaries feather smoothly.
-            float2 EvalCellExposure(float2 cellIndex, float worldY)
+            float3 EvalCellExposure(float2 cellIndex, float worldY)
             {
                 float2 uv = (cellIndex + 0.5) * _WeatherRegion.w;
                 if (any(uv < 0.0) || any(uv >= 1.0)) return 0.0;
@@ -88,19 +88,37 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                         ? 1.0 - smoothstep(0.05, 0.13, dh)
                         : 1.0 - smoothstep(0.16, 0.30, -dh);
                 }
-                return float2(wetExp, puddleExp);
+                // An overhang blocks snow below it. Small objects above the sampled ground still collect snow.
+                float shelter = smoothstep(0.14, 0.34, heights.x - worldY);
+                return float3(wetExp, puddleExp, shelter);
             }
 
-            float2 SampleSmoothExposure(float2 boardPos, float worldY)
+            float3 SampleSmoothExposure(float2 boardPos, float worldY)
             {
                 float2 grid = boardPos - 0.5;
                 float2 baseCell = floor(grid);
                 float2 t = smoothstep(0.15, 0.85, frac(grid));
-                float2 c00 = EvalCellExposure(baseCell, worldY);
-                float2 c10 = EvalCellExposure(baseCell + float2(1.0, 0.0), worldY);
-                float2 c01 = EvalCellExposure(baseCell + float2(0.0, 1.0), worldY);
-                float2 c11 = EvalCellExposure(baseCell + float2(1.0, 1.0), worldY);
+                float3 c00 = EvalCellExposure(baseCell, worldY);
+                float3 c10 = EvalCellExposure(baseCell + float2(1.0, 0.0), worldY);
+                float3 c01 = EvalCellExposure(baseCell + float2(0.0, 1.0), worldY);
+                float3 c11 = EvalCellExposure(baseCell + float2(1.0, 1.0), worldY);
                 return lerp(lerp(c00, c10, t.x), lerp(c01, c11, t.x), t.y);
+            }
+
+            half3 ApplySnow(half3 scene, float2 worldXZ, float amount, float exposure)
+            {
+                // A thin dusting spreads into patches. Sample in board space so the pattern stays put.
+                float drift = tex2D(_WeatherNoise, worldXZ * 0.085).r;
+                float grain = tex2D(_WeatherNoise, worldXZ * 1.37 + 0.31).r;
+                float threshold = clamp(0.5 + (drift - 0.5) * 1.5 + (grain - 0.5) * 0.55, 0.2, 0.8);
+                float patches = smoothstep(threshold - 0.2, threshold + 0.2, amount);
+                float cover = lerp(amount, patches, 0.65) * exposure;
+
+                // Keep the scene's shadows and surface detail visible through the cool white layer.
+                half light = max(0.0, Luminance(scene));
+                half brightness = lerp(sqrt(saturate(light * 3.2)), light, 0.18);
+                half3 snow = half3(0.91, 0.96, 1.0) * brightness * (0.93 + 0.14 * grain);
+                return lerp(scene, snow, 0.94 * cover);
             }
 
             // Wide-baseline symmetric depth normal (spans ~5 pixels across 1-pixel tile bevel seams and
@@ -134,16 +152,22 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
 
                 float2 boardPos = world.xz - _WeatherRegion.xy;
                 float2 region = boardPos * _WeatherRegion.w;
-                if (_WeatherRegion.w <= 0.0 || any(region < 0.0) || any(region >= 1.0))
-                    return scene;
+                float snow = _WeatherParams.w;
+                bool inRegion = _WeatherRegion.w > 0.0 && all(region >= 0.0) && all(region < 1.0);
+                if (!inRegion && snow <= 0.0) return scene;
 
                 float3 normal = crossNormal * rsqrt(max(dot(crossNormal, crossNormal), 1e-16));
                 float3 view = normalize(_WorldSpaceCameraPos.xyz - world);
                 normal *= dot(normal, view) < 0.0 ? -1.0 : 1.0;
 
-                float2 edge = min(region, 1.0 - region);
-                float borderFade = saturate(min(edge.x, edge.y) * 16.0);
-                float2 exposure = SampleSmoothExposure(boardPos, world.y) * borderFade;
+                // Keep distant snow visible beyond the local shelter cache when zoomed out.
+                float3 exposure = 0.0;
+                if (inRegion)
+                {
+                    float2 edge = min(region, 1.0 - region);
+                    float borderFade = saturate(min(edge.x, edge.y) * 16.0);
+                    exposure = SampleSmoothExposure(boardPos, world.y) * borderFade;
+                }
 
                 float wet = _WeatherParams.x * exposure.x;
                 float grazing = 1.0 - saturate(dot(normal, view));
@@ -177,6 +201,11 @@ Shader "Hidden/TSDynamicWeatherEffects/Rain"
                     }
                 }
 
+                if (snow > 0.0)
+                {
+                    float upward = smoothstep(0.84, 0.97, normal.y);
+                    scene.rgb = ApplySnow(scene.rgb, world.xz, snow, upward * (1.0 - exposure.z));
+                }
                 return scene;
             }
 

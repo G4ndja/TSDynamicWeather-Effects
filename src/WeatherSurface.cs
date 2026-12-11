@@ -7,7 +7,7 @@ using Object = UnityEngine.Object;
 
 namespace TSDynamicWeatherEffects
 {
-    internal sealed class RainSurface : IDisposable
+    internal sealed class WeatherSurface : IDisposable
     {
         private const CameraEvent SurfaceEvent = CameraEvent.BeforeForwardAlpha;
         private const CameraEvent DropsEvent = CameraEvent.AfterImageEffects;
@@ -20,7 +20,7 @@ namespace TSDynamicWeatherEffects
         private static readonly int Projection = Shader.PropertyToID("_WeatherInvProjection");
         private static readonly int CameraToWorld = Shader.PropertyToID("_WeatherCameraToWorld");
         private static readonly int DropAspect = Shader.PropertyToID("_WeatherDropInvAspect");
-        private readonly CommandBuffer _surfaces = new CommandBuffer { name = "TaleSpire wet opaque surfaces" };
+        private readonly CommandBuffer _surfaces = new CommandBuffer { name = "TaleSpire weather on opaque surfaces" };
         private readonly CommandBuffer _droplets = new CommandBuffer { name = "TaleSpire screen droplets" };
         private readonly PuddleCoverage _coverage = new PuddleCoverage();
         private readonly ScreenDroplets _screenDrops = new ScreenDroplets();
@@ -32,15 +32,15 @@ namespace TSDynamicWeatherEffects
         private bool _surfaceHdr;
         private bool _surfaceAttached;
         private bool _dropsAttached;
-        private float _wetness, _ripples, _puddles, _openSky;
+        private float _wetness, _ripples, _puddles, _snowCover, _openSky;
         private int _dropWidth, _dropHeight;
         private GraphicsFormat _dropFormat;
 
-        public RainSurface()
+        public WeatherSurface()
         {
             try
             {
-                _bundleStream = typeof(RainSurface).Assembly.GetManifestResourceStream("TSDynamicWeather.Shader");
+                _bundleStream = typeof(WeatherSurface).Assembly.GetManifestResourceStream("TSDynamicWeather.Shader");
                 if (_bundleStream == null) throw new InvalidOperationException("Weather shader resource is missing.");
                 _bundle = AssetBundle.LoadFromStream(_bundleStream);
                 var shader = _bundle != null ? _bundle.LoadAsset<Shader>("Assets/WeatherSurface.shader") : null;
@@ -73,7 +73,7 @@ namespace TSDynamicWeatherEffects
             }
             var texture = new Texture2D(side, side, TextureFormat.RGBA32, true, true)
             {
-                name = "Rain puddle Perlin noise", hideFlags = HideFlags.DontSave,
+                name = "Weather surface Perlin noise", hideFlags = HideFlags.DontSave,
                 wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear
             };
             texture.SetPixels32(pixels);
@@ -91,11 +91,13 @@ namespace TSDynamicWeatherEffects
         }
 
         public void Update(Camera camera, Vector3 focus, Func<float, float, Vector2> sampleSurface,
-            float rainStrength, float puddles, bool sheltered, bool drawWetSurfaces, bool drawRipples, bool drawDrops)
+            in WeatherFrame frame, bool sheltered, in WeatherState state)
         {
-            _wetness = rainStrength;
-            _ripples = drawRipples ? rainStrength : 0f;
-            _puddles = puddles;
+            float rainStrength = frame.RainStrength;
+            _wetness = state.WetSurfaces ? rainStrength : 0f;
+            _ripples = state.SplashesAndRipples ? _wetness : 0f;
+            _puddles = state.WetSurfaces ? frame.Puddles : 0f;
+            _snowCover = frame.SnowCover;
             if (_camera == null) _openSky = sheltered ? 0f : 1f;
             _openSky = Mathf.MoveTowards(_openSky, sheltered ? 0f : 1f, Time.unscaledDeltaTime * 0.9f);
             if (_camera != camera || _surfaceHdr != camera.allowHDR)
@@ -108,10 +110,10 @@ namespace TSDynamicWeatherEffects
             }
             bool hasDepth = camera.actualRenderingPath == RenderingPath.DeferredShading ||
                 (camera.depthTextureMode & DepthTextureMode.Depth) != 0;
-            bool needsSurface = drawWetSurfaces && hasDepth && _coverage.Texture != null && (rainStrength > 0f || puddles > 0f);
+            bool needsSurface = hasDepth && _coverage.Texture != null && (_wetness > 0f || _puddles > 0f || _snowCover > 0f);
             if (needsSurface) _coverage.Update(focus, sampleSurface);
             SetPass(SurfaceEvent, _surfaces, needsSurface, ref _surfaceAttached);
-            float spawnDrops = (drawDrops && !sheltered) ? rainStrength * _openSky : 0f;
+            float spawnDrops = (state.LensDroplets && !sheltered) ? rainStrength * _openSky : 0f;
             bool visibleDrops = _screenDrops.Update(Time.unscaledDeltaTime, spawnDrops, Mathf.Max(0.01f, camera.aspect));
             if (visibleDrops) PrepareDropsPass(camera);
             SetPass(DropsEvent, _droplets, visibleDrops, ref _dropsAttached);
@@ -165,7 +167,7 @@ namespace TSDynamicWeatherEffects
                 _material.SetMatrix(Projection, GL.GetGPUProjectionMatrix(camera.projectionMatrix, false).inverse);
                 _material.SetMatrix(CameraToWorld, camera.cameraToWorldMatrix);
                 _material.SetVector(Region, _coverage.Texture == null ? Vector4.zero : _coverage.Region);
-                _material.SetVector(Params, new Vector4(_wetness, _ripples, Time.unscaledTime, 0f));
+                _material.SetVector(Params, new Vector4(_wetness, _ripples, Time.unscaledTime, _snowCover));
                 float stepX = 2.5f / Mathf.Max(1, camera.scaledPixelWidth);
                 float stepY = 2.5f / Mathf.Max(1, camera.scaledPixelHeight);
                 _material.SetVector(DepthStep, new Vector4(stepX, stepY, 0f, 0f));
@@ -187,7 +189,7 @@ namespace TSDynamicWeatherEffects
             Detach();
             _coverage.Clear();
             _screenDrops.ClearImmediate();
-            _wetness = _ripples = _puddles = _openSky = 0f;
+            _wetness = _ripples = _puddles = _snowCover = _openSky = 0f;
         }
 
         public void Dispose()
