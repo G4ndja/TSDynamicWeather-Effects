@@ -19,11 +19,10 @@ namespace TSDynamicWeatherEffects
         private Guid _board;
         private int _localActor;
         private bool _localGm;
-        private bool _hadLocalGmOnBoard;
         private bool _hasRemoteSnapshot;
-        private int _lastPublisherActor;
-        private uint _localRevision = 1;
-        private uint _remoteRevision;
+        // All edits, including our own pending edit, share the same ordered (revision, author) pair.
+        private int _publisher;
+        private uint _revision;
         private bool _broadcastPending;
         private bool _broadcastSnap;
         private float _nextSendTime;
@@ -73,21 +72,17 @@ namespace TSDynamicWeatherEffects
                 _pendingDirectReplies.Clear();
                 _localActor = 0;
                 _hasRemoteSnapshot = false;
-                _lastPublisherActor = 0;
-                _remoteRevision = 0;
+                _publisher = 0;
+                _revision = 0;
                 _broadcastPending = false;
                 _broadcastSnap = false;
                 _unansweredRequests = 0;
                 _requestInterval = 1.5f;
                 _nextSendTime = 0f;
-                _hadLocalGmOnBoard = localGm;
 
                 if (localGm)
                 {
                     ActiveState = _store != null ? _store.GetOrDefault(board) : WeatherState.Default;
-                    _localRevision++;
-                    _broadcastPending = true;
-                    _broadcastSnap = true;
                 }
                 else
                 {
@@ -101,22 +96,16 @@ namespace TSDynamicWeatherEffects
             {
                 if (localGm)
                 {
-                    _hadLocalGmOnBoard = true;
+                    // Becoming a co-GM does not make us the author of another GM's state.
                     if (!_hasRemoteSnapshot)
                         ActiveState = _store != null ? _store.GetOrDefault(board) : ActiveState;
                     else
                         _store?.Save(board, ActiveState);
-
-                    _localRevision++;
-                    _broadcastPending = true;
-                    _broadcastSnap = false;
-                    _nextSendTime = 0f;
                 }
-                else if (!_hadLocalGmOnBoard && !_hasRemoteSnapshot)
+                else
                 {
-                    // Real player without a solo-GM preview keeps Clear weather until GM snapshot arrives.
-                    ActiveState = WeatherState.Default;
-                    _snapSignal = true;
+                    _broadcastPending = _broadcastSnap = false;
+                    _pendingDirectReplies.Clear();
                 }
             }
         }
@@ -126,9 +115,7 @@ namespace TSDynamicWeatherEffects
             SetBoardContext(board, localGm);
             if (board == Guid.Empty || localActor <= 0)
             {
-                _localActor = 0;
-                _gmActors.Clear();
-                _pendingDirectReplies.Clear();
+                DetachRoom();
                 return;
             }
 
@@ -148,12 +135,20 @@ namespace TSDynamicWeatherEffects
 
             if (actorChanged || gmSetChanged)
             {
+                if (actorChanged || !_gmActors.Contains(_publisher))
+                {
+                    // Keep the last visible state while waiting, but do not carry a stale
+                    // revision across a reconnect or a change of authoritative GM.
+                    _hasRemoteSnapshot = false;
+                    _publisher = localGm ? localActor : 0;
+                    _revision = localGm ? (actorChanged ? 1u : _revision + 1u) : 0u;
+                }
                 _unansweredRequests = 0;
                 _requestInterval = 1.5f;
-                if (localGm)
+                if (localGm && _publisher == localActor)
                 {
+                    if (!_broadcastPending) _broadcastSnap = true;
                     _broadcastPending = true;
-                    _broadcastSnap = true;
                     _nextSendTime = 0f;
                 }
                 else if (!_hasRemoteSnapshot)
@@ -161,6 +156,16 @@ namespace TSDynamicWeatherEffects
                     _nextSendTime = 0f;
                 }
             }
+        }
+
+        public void DetachRoom()
+        {
+            _localActor = _publisher = 0;
+            _revision = 0;
+            _hasRemoteSnapshot = false;
+            _broadcastPending = _broadcastSnap = false;
+            _gmActors.Clear();
+            _pendingDirectReplies.Clear();
         }
 
         public bool TrySetGmState(WeatherState nextState, bool snapImmediate = false)
@@ -171,7 +176,8 @@ namespace TSDynamicWeatherEffects
 
             ActiveState = nextState;
             _store?.Save(_board, nextState);
-            _localRevision++;
+            _publisher = _localActor;
+            _revision++;
             _broadcastPending = true;
             _broadcastSnap |= snapImmediate;
             if (snapImmediate)
@@ -185,7 +191,8 @@ namespace TSDynamicWeatherEffects
         public bool TryApplyImmediately()
         {
             if (!CanEdit) return false;
-            _localRevision++;
+            _publisher = _localActor;
+            _revision++;
             _broadcastPending = true;
             _broadcastSnap = true;
             _snapSignal = true;
@@ -200,7 +207,7 @@ namespace TSDynamicWeatherEffects
 
             if (WeatherPacket.TryReadRequest(packet, _board))
             {
-                if (IsPrimaryLocalGmPublisher() && !_pendingDirectReplies.Contains(sender))
+                if (_localGm && _publisher == _localActor && !_pendingDirectReplies.Contains(sender))
                 {
                     if (_pendingDirectReplies.Count < 32)
                         _pendingDirectReplies.Enqueue(sender);
@@ -215,26 +222,19 @@ namespace TSDynamicWeatherEffects
             if (!WeatherPacket.TryReadSnapshot(packet, _board, out uint revision, out WeatherState incoming, out bool snap))
                 return;
 
-            bool publisherChanged = _lastPublisherActor != sender;
-            if (!publisherChanged && revision <= _remoteRevision)
+            // Equal revisions are concurrent edits. The same lower actor ID wins on
+            // every peer regardless of delivery order, including on both co-GMs.
+            if (revision < _revision || (revision == _revision && sender >= _publisher))
                 return;
 
-            _lastPublisherActor = sender;
-            _remoteRevision = revision;
+            _publisher = sender;
+            _revision = revision;
             _hasRemoteSnapshot = true;
             _unansweredRequests = 0;
-
-            if (_localGm)
-            {
-                // Keep co-GMs synchronized without triggering an echo broadcast loop.
-                ActiveState = incoming;
-                _store?.Save(_board, incoming);
-                if (revision >= _localRevision) _localRevision = revision + 1;
-            }
-            else
-            {
-                ActiveState = incoming;
-            }
+            _broadcastPending = _broadcastSnap = false;
+            _pendingDirectReplies.Clear();
+            ActiveState = incoming;
+            if (_localGm) _store?.Save(_board, incoming);
 
             if (snap) _snapSignal = true;
         }
@@ -249,7 +249,7 @@ namespace TSDynamicWeatherEffects
                 while (_pendingDirectReplies.Count > 0)
                 {
                     int targetActor = _pendingDirectReplies.Peek();
-                    byte[] reply = WeatherPacket.EncodeSnapshot(_board, _localRevision, ActiveState, snapImmediate: true);
+                    byte[] reply = WeatherPacket.EncodeSnapshot(_board, _revision, ActiveState, snapImmediate: true);
                     if (!send(targetActor, reply)) break;
                     _pendingDirectReplies.Dequeue();
                 }
@@ -257,7 +257,7 @@ namespace TSDynamicWeatherEffects
                 if (_broadcastPending && now >= _nextSendTime)
                 {
                     _nextSendTime = now + PublishDebounceSeconds;
-                    byte[] payload = WeatherPacket.EncodeSnapshot(_board, _localRevision, ActiveState, _broadcastSnap);
+                    byte[] payload = WeatherPacket.EncodeSnapshot(_board, _revision, ActiveState, _broadcastSnap);
                     if (send(0, payload))
                     {
                         _broadcastPending = false;
@@ -282,21 +282,6 @@ namespace TSDynamicWeatherEffects
             }
         }
 
-        private bool IsPrimaryLocalGmPublisher()
-        {
-            if (!_localGm || _localActor <= 0) return false;
-            // If multiple GMs are online and a player broadcasted a request to all GMs, lowest GM actorId replies
-            // unless we were the most recent publisher.
-            if (_lastPublisherActor == 0)
-            {
-                foreach (int gm in _gmActors)
-                {
-                    if (gm > 0 && gm < _localActor) return false;
-                }
-            }
-            return true;
-        }
-
         private int SelectGmRequestTarget()
         {
             int lowestGm = int.MaxValue;
@@ -314,17 +299,9 @@ namespace TSDynamicWeatherEffects
         private void ResetBoard()
         {
             _board = Guid.Empty;
-            _localActor = 0;
             _localGm = false;
-            _hadLocalGmOnBoard = false;
-            _hasRemoteSnapshot = false;
-            _lastPublisherActor = 0;
-            _remoteRevision = 0;
-            _broadcastPending = false;
-            _broadcastSnap = false;
+            DetachRoom();
             _snapSignal = false;
-            _gmActors.Clear();
-            _pendingDirectReplies.Clear();
             ActiveState = WeatherState.Default;
         }
 

@@ -36,6 +36,7 @@ namespace Weather.Tests
             TestPrecipitationMaskAndSlice();
             TestWeatherPacketAndStore();
             TestMultiplayerGmPlayerSync();
+            TestConcurrentGmsAndRejoin();
             TestScreenDropletsIndoorFade();
             Console.WriteLine("PASS transitions, snow cover, tracks, login badge, shelter cache, packet codec, GM sync, and droplet fade");
         }
@@ -318,6 +319,83 @@ namespace Weather.Tests
             latePlayer.SetPhotonRoom(boardB, 4, localGm: false, gmList);
             Check(latePlayer.ActiveState == WeatherState.Default && !latePlayer.HasReceivedSync,
                 "Board switch must clear previous board's synced weather.");
+        }
+
+        private static void TestConcurrentGmsAndRejoin()
+        {
+            Guid board = Guid.NewGuid();
+            var rain = WeatherState.Default.WithMode(WeatherKind.Rain);
+            var snow = WeatherState.Default.WithMode(WeatherKind.Snow);
+            int[] gms = { 1, 2 };
+            WeatherSyncSession Join(int actor)
+            {
+                var peer = new WeatherSyncSession(null);
+                peer.SetPhotonRoom(board, actor, actor <= 2, gms);
+                peer.ConsumeSnapSignal();
+                return peer;
+            }
+            var a = Join(1);
+            var b = Join(2);
+            var first = Join(3);
+            var second = Join(4);
+            var wire = new List<(int target, byte[] data)>();
+            bool Send(int target, byte[] data) { wire.Add((target, data)); return true; }
+            a.Tick(0, Send);
+            b.Tick(0, Send);
+            a.Receive(2, wire[1].data);
+            b.Receive(1, wire[0].data);
+            wire.Clear();
+
+            a.TrySetGmState(snow);
+            b.TrySetGmState(rain);
+            a.Tick(1, Send);
+            b.Tick(1, Send);
+            a.Receive(2, wire[1].data);
+            b.Receive(1, wire[0].data);
+            first.Receive(1, wire[0].data);
+            first.Receive(2, wire[1].data);
+            second.Receive(2, wire[1].data);
+            second.Receive(1, wire[0].data);
+            Check(a.ActiveState == snow && b.ActiveState == snow && first.ActiveState == snow &&
+                second.ActiveState == snow, "Concurrent edits diverged by delivery order.");
+
+            var old = wire[0].data;
+            wire.Clear();
+            b.TrySetGmState(rain);
+            b.Tick(2, Send);
+            a.Receive(2, wire[0].data);
+            first.Receive(2, wire[0].data);
+            first.Receive(1, old);
+            Check(a.ActiveState == rain && first.ActiveState == rain, "Stale snapshot replaced a newer author's edit.");
+            var request = WeatherPacket.EncodeRequest(board);
+            a.Receive(5, request);
+            b.Receive(5, request);
+            wire.Clear();
+            a.Tick(3, Send);
+            b.Tick(3, Send);
+            Check(wire.Count == 1 && wire[0].target == 5, "Only the current author should answer a late joiner.");
+            var late = Join(5);
+            late.Receive(2, wire[0].data);
+            Check(late.ActiveState == rain, "Late joiner received the losing edit.");
+
+            first.SetPhotonRoom(board, 3, false, Array.Empty<int>());
+            Check(!first.HasReceivedSync && first.ActiveState == rain, "Publisher loss should retain weather until resync.");
+            first.SetPhotonRoom(board, 3, false, new[] { 2 });
+            wire.Clear();
+            first.Tick(4, Send);
+            Check(wire.Count == 1 && wire[0].target == 2, "Rejoining GM was not queried.");
+            first.Receive(2, WeatherPacket.EncodeSnapshot(board, 1, snow, true));
+            Check(first.HasReceivedSync && first.ActiveState == snow, "Rejoining GM's reset revision was ignored.");
+            first.DetachRoom();
+            first.SetPhotonRoom(board, 3, false, new[] { 2 });
+            first.Receive(2, WeatherPacket.EncodeSnapshot(board, 1, rain, true));
+            Check(first.ActiveState == rain, "Reconnect with the same IDs retained a stale revision.");
+            a.SetPhotonRoom(board, 1, true, new[] { 1 });
+            wire.Clear();
+            a.Tick(5, Send);
+            Check(wire.Count == 1 && wire[0].target == 0, "Remaining GM did not take over after publisher left.");
+            a.SetPhotonRoom(board, 1, false, Array.Empty<int>());
+            Check(!a.CanEdit && a.ActiveState == rain, "Leaving GM mode changed the solo preview.");
         }
 
         private static void TestScreenDropletsIndoorFade()

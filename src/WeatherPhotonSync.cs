@@ -101,7 +101,11 @@ namespace TSDynamicWeatherEffects
         {
             if (_channel == null) return;
             try { _channel.Dispose(); }
-            finally { _channel = null; }
+            finally
+            {
+                _channel = null;
+                _session.DetachRoom();
+            }
         }
 
         public void Dispose()
