@@ -5,6 +5,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
         _MainTex ("Scene", 2D) = "white" {}
         _WeatherNoise ("Perlin noise", 2D) = "gray" {}
         _WeatherCover ("Exposed tiles", 2D) = "black" {}
+        _WeatherRoofs ("Tile undersides", 2D) = "black" {}
     }
     SubShader
     {
@@ -12,15 +13,15 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
         CGINCLUDE
             #include "UnityCG.cginc"
 
-            sampler2D _MainTex, _WeatherNoise, _WeatherCover;
+            sampler2D _MainTex, _WeatherNoise, _WeatherCover, _WeatherRoofs;
             sampler2D _TSWeatherBaseAlbedo, _TSWeatherIndirect;
             // Leave headroom for skylight and grain on sunlit snow.
             static const half3 SnowTint = half3(0.76, 0.80, 0.84);
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
             float4 _MainTex_TexelSize;
             float4x4 _WeatherInvProjection, _WeatherCameraToWorld;
-            float4 _WeatherRegion, _WeatherParams, _WeatherDepthStep, _WeatherSnowFocus;
-            float4 _WeatherHideArea, _WeatherCutArea, _WeatherSliceTop;
+            float4 _WeatherRegion, _WeatherParams, _WeatherDepthStep, _WeatherRoofGrid;
+            float4 _WeatherRoofs_TexelSize;
             float _WeatherPuddles, _WeatherSnowLightScale, _WeatherDeferred;
 
             struct Varyings
@@ -85,12 +86,12 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 return ring * fade * fade;
             }
 
-            // Evaluate wetness (x), puddle exposure (y) and overhead shelter (z) before bilinearly blending,
+            // Evaluate wetness (x) and puddle exposure (y) before bilinearly blending,
             // so sentinel values (-1e6) never corrupt neighbors and tile boundaries feather smoothly.
-            float3 EvalCellExposure(float2 cellIndex, float worldY, float unknownShelter)
+            float2 EvalCellExposure(float2 cellIndex, float worldY)
             {
                 float2 uv = (cellIndex + 0.5) * _WeatherRegion.w;
-                if (any(uv < 0.0) || any(uv >= 1.0)) return float3(0, 0, unknownShelter);
+                if (any(uv < 0.0) || any(uv >= 1.0)) return 0;
                 float4 heights = tex2Dlod(_WeatherCover, float4(uv, 0.0, 0.0));
                 float wetExp = heights.x > -500000.0
                     ? 1.0 - smoothstep(0.14, 0.34, abs(worldY - heights.x))
@@ -106,28 +107,30 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                         ? 1.0 - smoothstep(0.05, 0.13, dh)
                         : 1.0 - smoothstep(0.16, 0.30, -dh);
                 }
-                // Never fade away a known roof. In a cutaway, wait for a probe and
-                // reveal snow only if the apparent opening really is open to the sky.
-                float roof = smoothstep(0.16, 0.40, heights.z - worldY);
-                float ready = step(0.0, heights.w) * smoothstep(0.0, 0.55, _WeatherParams.z - heights.w);
-                float shelter = roof + (1.0 - roof) * unknownShelter * (1.0 - ready);
-                return float3(wetExp, puddleExp, shelter);
+                return float2(wetExp, puddleExp);
             }
 
-            float3 SampleSmoothExposure(float2 boardPos, float worldY, float2 rise, float unknownShelter)
+            float2 SampleSmoothExposure(float2 boardPos, float worldY)
             {
                 float2 grid = boardPos - 0.5;
                 float2 baseCell = floor(grid);
                 float2 t = smoothstep(0.15, 0.85, frac(grid));
-                // Compare each roof probe to the plane at the probe, so the uphill half of a
-                // thatched tile doesn't count as a ceiling over the downhill half.
-                float y00 = worldY + dot(baseCell - grid, rise);
-                // Never extrapolate below the fragment: ground below a branch isn't a roof.
-                float3 c00 = EvalCellExposure(baseCell, max(worldY, y00), unknownShelter);
-                float3 c10 = EvalCellExposure(baseCell + float2(1.0, 0.0), max(worldY, y00 + rise.x), unknownShelter);
-                float3 c01 = EvalCellExposure(baseCell + float2(0.0, 1.0), max(worldY, y00 + rise.y), unknownShelter);
-                float3 c11 = EvalCellExposure(baseCell + float2(1.0, 1.0), max(worldY, y00 + rise.x + rise.y), unknownShelter);
+                float2 c00 = EvalCellExposure(baseCell, worldY);
+                float2 c10 = EvalCellExposure(baseCell + float2(1, 0), worldY);
+                float2 c01 = EvalCellExposure(baseCell + float2(0, 1), worldY);
+                float2 c11 = EvalCellExposure(baseCell + float2(1, 1), worldY);
                 return lerp(lerp(c00, c10, t.x), lerp(c01, c11, t.x), t.y);
+            }
+
+            float SnowShelter(float3 world)
+            {
+                // The entire loaded board is available together. A camera move never
+                // changes the column selected for a world-space point.
+                float2 coord = (world.xz - _WeatherRoofGrid.xy) * _WeatherRoofGrid.z;
+                float2 uv = coord * _WeatherRoofs_TexelSize.xy;
+                if (_WeatherRoofGrid.z <= 0 || any(uv < 0) || any(uv >= 1)) return 0;
+                float bottom = tex2Dlod(_WeatherRoofs, float4(uv, 0, 0)).r;
+                return smoothstep(0.04, 0.16, bottom - world.y);
             }
 
             // Forward cameras have no G-buffer. Use the nearest depth baseline only on that path.
@@ -204,19 +207,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 }
                 float upward = smoothstep(0.22, 0.76, n.y);
                 float3 world = mul(_WeatherCameraToWorld, float4(center, 1.0)).xyz;
-                float2 boardPos = world.xz - _WeatherRegion.xy;
-                if (upward > 0.0)
-                {
-                    bool hidden = _WeatherSliceTop.z > 0 && world.y < _WeatherSliceTop.x
-                               && all(world.xz >= _WeatherHideArea.xy) && all(world.xz <= _WeatherHideArea.zw);
-                    bool cut = _WeatherSliceTop.w > 0 && world.y < _WeatherSliceTop.y
-                            && all(world.xz >= _WeatherCutArea.xy) && all(world.xz <= _WeatherCutArea.zw);
-                    float2 distance = abs(world.xz - _WeatherSnowFocus.xy);
-                    float edge = smoothstep(_WeatherSnowFocus.z, _WeatherSnowFocus.w, max(distance.x, distance.y));
-                    if (hidden || cut) upward *= 1.0 - edge;
-                    float2 rise = -n.xz / max(n.y, 0.4) * (1.0 - smoothstep(0.85, 0.98, n.y));
-                    upward *= 1.0 - SampleSmoothExposure(boardPos, world.y, rise, hidden || cut ? 1.0 : 0.0).z;
-                }
+                if (upward > 0.0) upward *= 1.0 - SnowShelter(world);
                 // Trilinear mip selection for the world-space grain, at the native pixel resolution.
                 float drift = tex2D(_WeatherNoise, world.xz * 0.085).r;
                 float grain = tex2D(_WeatherNoise, world.xz * 1.37 + 0.31).r;
@@ -272,7 +263,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
 
                 float2 edge = min(region, 1.0 - region);
                 float borderFade = saturate(min(edge.x, edge.y) * 16.0);
-                float2 exposure = SampleSmoothExposure(boardPos, world.y, 0.0, 0.0).xy * borderFade;
+                float2 exposure = SampleSmoothExposure(boardPos, world.y) * borderFade;
 
                 float wet = _WeatherParams.x * exposure.x;
                 float grazing = 1.0 - saturate(dot(normal, view));

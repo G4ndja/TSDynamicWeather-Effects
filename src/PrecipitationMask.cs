@@ -6,7 +6,6 @@ namespace TSDynamicWeatherEffects
     internal readonly struct BoardSlice
     {
         public readonly Bounds HideVolume;
-        public readonly Bounds CutVolume;
         private readonly bool _hasHide;
         private readonly Vector3 _hideMin, _hideMax;
         private readonly bool _hasCut;
@@ -15,7 +14,6 @@ namespace TSDynamicWeatherEffects
         public BoardSlice(Bounds hideVolume, Bounds cutVolume)
         {
             HideVolume = hideVolume;
-            CutVolume = cutVolume;
             _hasHide = hideVolume.size.y > 0f;
             _hideMin = hideVolume.min;
             _hideMax = hideVolume.max;

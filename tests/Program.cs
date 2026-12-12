@@ -31,6 +31,7 @@ namespace Weather.Tests
         {
             TestTransitions();
             TestSnowCover();
+            TestSnowRoofMap();
             TestTrackMatching();
             TestLoginModListFormatter();
             TestPrecipitationMaskAndSlice();
@@ -39,7 +40,36 @@ namespace Weather.Tests
             TestConcurrentGmsAndRejoin();
             TestSnowJoin();
             TestScreenDropletsIndoorFade();
-            Console.WriteLine("PASS transitions, snow cover, tracks, login badge, shelter cache, packet codec, GM sync, and droplet fade");
+            Console.WriteLine("PASS transitions, snow cover, roof map, tracks, login badge, shelter cache, packet codec, GM sync, and droplet fade");
+        }
+
+        private static void TestSnowRoofMap()
+        {
+            var map = new SnowRoofMap();
+            map.Begin(-40, -32, 40, 32);
+            float Height(float x, float z) =>
+                map.Heights[(int)((z - map.MinZ) * map.CellsPerUnit) * map.Width +
+                            (int)((x - map.MinX) * map.CellsPerUnit)];
+
+            // A half-tile overhang spans negative coordinates and a zone boundary.
+            map.AddTile(-16.5f, -1, -14, 1, 3f);
+            map.AddTile(-17, -2, -13, 2, -0.25f);
+            map.AddTile(-15, 0, -14, 1, 6f);
+            Check(Height(-16.25f, -0.25f) == 3f && Height(-16.75f, 0) == -0.25f &&
+                  Height(-14.25f, 0.25f) == 6f && Height(-14, 0) == -0.25f,
+                "Tile coverage shifted, or a lower floor replaced the roof above it.");
+            map.AddTile(28, 12, 35, 18, 2f);
+            Check(Height(32, 15) == 2f && Height(0, 0) == SnowRoofMap.OpenSky,
+                "Two distant shelters should be present at once without covering the gap.");
+            var buffer = map.Heights;
+            map.Begin(-40, -32, 40, 32);
+            Check(ReferenceEquals(buffer, map.Heights) && Height(32, 15) == SnowRoofMap.OpenSky,
+                "Deleted tile remained in the map or a same-size edit reallocated the buffer.");
+            map.Begin(-2048, -256, 4096, 256);
+            map.AddTile(-2100, -270, -2000, -240, -2f);
+            map.AddTile(4080, 240, 4150, 300, 12f);
+            Check(map.Width <= 2048 && map.Height <= 2048 && Height(-2047, -255) == -2f &&
+                  Height(4094, 254) == 12f, "Large board exceeded map budget or dropped its edge tiles.");
         }
 
         private static void TestTransitions()

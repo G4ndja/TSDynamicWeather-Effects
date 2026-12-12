@@ -14,10 +14,8 @@ namespace TSDynamicWeatherEffects
         private const CameraEvent DropsEvent = CameraEvent.AfterImageEffects;
         private static readonly int SurfaceCopy = Shader.PropertyToID("_TSWeatherOpaqueCopy");
         private static readonly int SnowLayer = Shader.PropertyToID("_TSWeatherSnowLayer");
-        private static readonly int HideArea = Shader.PropertyToID("_WeatherHideArea");
-        private static readonly int SnowFocus = Shader.PropertyToID("_WeatherSnowFocus");
-        private static readonly int CutArea = Shader.PropertyToID("_WeatherCutArea");
-        private static readonly int SliceTop = Shader.PropertyToID("_WeatherSliceTop");
+        private static readonly int RoofGrid = Shader.PropertyToID("_WeatherRoofGrid");
+        private static readonly int RoofMap = Shader.PropertyToID("_WeatherRoofs");
         private static readonly int Deferred = Shader.PropertyToID("_WeatherDeferred");
         private static readonly int BaseAlbedo = Shader.PropertyToID("_TSWeatherBaseAlbedo");
         private static readonly int Indirect = Shader.PropertyToID("_TSWeatherIndirect");
@@ -38,6 +36,7 @@ namespace TSDynamicWeatherEffects
         private readonly AssetBundle _bundle;
         private readonly Material _material;
         private readonly Texture2D _noise;
+        private Texture2D _roofs;
         private readonly Func<List<Renderer>> _collectMiniatures;
         private readonly Plane[] _planes = new Plane[6];
         private Camera _camera;
@@ -108,17 +107,24 @@ namespace TSDynamicWeatherEffects
                 Mathf.Lerp(Mathf.PerlinNoise(x, y - span), Mathf.PerlinNoise(x - span, y - span), blendU), blendV);
         }
 
-        private static Vector4 Footprint(Bounds bounds) =>
-            new Vector4(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z);
-
-        public void SetSlice(Bounds hide, Bounds cut)
+        public void SetSnowRoofs(SnowRoofMap map)
         {
-            _material.SetVector(HideArea, Footprint(hide));
-            _material.SetVector(CutArea, Footprint(cut));
-            _material.SetVector(SliceTop, new Vector4(hide.max.y, cut.max.y, hide.size.y, cut.size.y));
+            if (_roofs == null || _roofs.width != map.Width || _roofs.height != map.Height)
+            {
+                if (_roofs != null) Object.Destroy(_roofs);
+                _roofs = new Texture2D(map.Width, map.Height, TextureFormat.RFloat, false, true)
+                {
+                    name = "Snow shelter on loaded tiles", hideFlags = HideFlags.DontSave,
+                    filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
+                };
+                _material.SetTexture(RoofMap, _roofs);
+            }
+            _roofs.SetPixelData(map.Heights, 0);
+            _roofs.Apply(false, false);
+            _material.SetVector(RoofGrid, new Vector4(map.MinX, map.MinZ, map.CellsPerUnit, 0f));
         }
 
-        public void Update(Camera camera, Vector3 focus, Func<float, float, Vector3> sampleSurface,
+        public void Update(Camera camera, Vector3 focus, Func<float, float, Vector2> sampleSurface,
             in WeatherFrame frame, bool sheltered, in WeatherState state)
         {
             float rainStrength = frame.RainStrength;
@@ -141,11 +147,10 @@ namespace TSDynamicWeatherEffects
                 _dropWidth = _dropHeight = 0;
             }
             bool hasDepth = deferred || (camera.depthTextureMode & DepthTextureMode.Depth) != 0;
-            bool canDraw = hasDepth && _coverage.Texture != null;
-            bool rain = canDraw && (_wetness > 0f || _puddles > 0f);
+            bool rain = hasDepth && _coverage.Texture != null && (_wetness > 0f || _puddles > 0f);
             if (_snowCover <= 0f) _snowFailed = false;
-            bool snow = canDraw && _snowCover > 0f && !_snowFailed;
-            if (rain || snow) _coverage.Update(focus, sampleSurface);
+            bool snow = hasDepth && _snowCover > 0f && !_snowFailed;
+            if (rain) _coverage.Update(focus, sampleSurface);
             SetPass(_snowEvent, _snow, snow, ref _snowAttached);
             SetPass(SurfaceEvent, _surfaces, rain, ref _surfaceAttached);
             float spawnDrops = (state.LensDroplets && !sheltered) ? rainStrength * _openSky : 0f;
@@ -253,7 +258,6 @@ namespace TSDynamicWeatherEffects
                 _material.SetMatrix(Projection, GL.GetGPUProjectionMatrix(camera.projectionMatrix, false).inverse);
                 _material.SetMatrix(CameraToWorld, camera.cameraToWorldMatrix);
                 _material.SetVector(Region, _coverage.Texture == null ? Vector4.zero : _coverage.Region);
-                _material.SetVector(SnowFocus, _coverage.SnowFocus);
                 _material.SetVector(Params, new Vector4(_wetness, _ripples, Time.unscaledTime, _snowCover));
                 float pixelX = 1f / Mathf.Max(1, camera.scaledPixelWidth);
                 float pixelY = 1f / Mathf.Max(1, camera.scaledPixelHeight);
@@ -308,6 +312,7 @@ namespace TSDynamicWeatherEffects
             _coverage.Dispose();
             if (_material != null) Object.Destroy(_material);
             if (_noise != null) Object.Destroy(_noise);
+            if (_roofs != null) Object.Destroy(_roofs);
             if (_bundle != null) _bundle.Unload(true);
             _bundleStream?.Dispose();
         }

@@ -12,7 +12,7 @@ namespace TSDynamicWeatherEffects
     {
         public const string PluginGuid = "com.g4ndja.talespire.dynamicweather";
         public const string PluginName = "TSDynamicWeatherEffects";
-        public const string PluginVersion = "0.7.3";
+        public const string PluginVersion = "0.7.4";
 
         private ConfigEntry<KeyboardShortcut> _shortcut;
         private ConfigEntry<float> _rainVolume;
@@ -27,7 +27,8 @@ namespace TSDynamicWeatherEffects
         private PrecipitationMask _precipitation;
         private readonly WeatherTransitions _transitions = new WeatherTransitions();
         private readonly RainLighting _lighting = new RainLighting();
-        private Func<float, float, Vector3> _surfaceSampler;
+        private Func<float, float, Vector2> _surfaceSampler;
+        private BoardSnowRoofs _snowRoofs;
         private RainAudio _rainAudio;
         private WeatherSurface _surface;
         private float _nextCoverCheck;
@@ -170,7 +171,7 @@ namespace TSDynamicWeatherEffects
                 _lighting.Apply(frame.RainStrength, frame.SnowStrength, state.OvercastLighting);
 
                 UpdateRainAudio(frame, state.Mode == WeatherKind.Rain ? (int)state.Tier : -1);
-                UpdateSurface(camera, focus, frame, state, slice);
+                UpdateSurface(camera, focus, frame, state);
             }
             catch (Exception error)
             {
@@ -203,7 +204,7 @@ namespace TSDynamicWeatherEffects
             }
         }
 
-        private void UpdateSurface(Camera camera, Vector3 focus, in WeatherFrame frame, WeatherState state, in BoardSlice slice)
+        private void UpdateSurface(Camera camera, Vector3 focus, in WeatherFrame frame, WeatherState state)
         {
             if (_surfaceFailed) return;
             if (frame.RainStrength <= 0f && frame.Puddles <= 0f && frame.SnowCover <= 0f)
@@ -214,17 +215,18 @@ namespace TSDynamicWeatherEffects
             try
             {
                 if (_surface == null) _surface = new WeatherSurface(new SnowMiniatures().Collect);
-                // TaleSpire parks its hide plane high over the board when nothing is sliced.
-                // A volume entirely above the physics world cannot conceal a roof.
                 if (frame.SnowCover > 0f)
-                    _surface.SetSlice(slice.HideVolume.min.y > _shelter.MaxY ? default : slice.HideVolume,
-                        slice.CutVolume.min.y > _shelter.MaxY ? default : slice.CutVolume);
+                {
+                    _snowRoofs ??= new BoardSnowRoofs();
+                    _snowRoofs.Update(BoardSessionManager.Board, Time.unscaledTime, _surface);
+                }
                 _surface.Update(camera, focus, _surfaceSampler, frame, _indoors, state);
             }
             catch (Exception error)
             {
                 _surface?.Dispose();
                 _surface = null;
+                _snowRoofs?.Clear();
                 _surfaceFailed = true;
                 Logger.LogError(error);
             }
@@ -244,6 +246,7 @@ namespace TSDynamicWeatherEffects
             _lighting.Restore();
             _rainAudio?.Stop();
             _surface?.Stop();
+            _snowRoofs?.Clear();
             _audioFailed = _surfaceFailed = false;
             _nextCoverCheck = 0f;
             _shelter?.Invalidate();

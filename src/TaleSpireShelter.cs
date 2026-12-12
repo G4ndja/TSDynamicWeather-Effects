@@ -61,7 +61,7 @@ namespace TSDynamicWeatherEffects
             return new BoardSlice(hide, cutting ? cut : default);
         }
 
-        public Vector3 SampleSurface(float x, float z)
+        public Vector2 SampleSurface(float x, float z)
         {
             if (_bounds.Max.y < _bounds.Min.y || x < _bounds.Min.x || x > _bounds.Max.x ||
                 z < _bounds.Min.z || z > _bounds.Max.z)
@@ -71,13 +71,16 @@ namespace TSDynamicWeatherEffects
             if (!_engine.Raycast(sky, down, out HitInfo first, sky.y - _bounds.Min.y + 1f, _geometry))
                 return PuddleCoverage.NoSurface;
 
-            // A prop's collision hull can enclose a whole tree. It must not become a solid
-            // ceiling for the branches or hide a real Tile / TileHidden roof underneath.
-            float roof = _engine.Raycast(sky, down, out HitInfo tile, sky.y - _bounds.Min.y + 1f, _tiles)
-                ? tile.point.y : PuddleCoverage.NoSurface.z;
-            float puddle = first.normal.y >= 0.68f && roof >= first.point.y - 0.18f
-                ? roof : PuddleCoverage.NoSurface.y;
-            return new Vector3(first.point.y, puddle, roof);
+            float tileHeight = PuddleCoverage.NoSurface.y;
+            if (first.normal.y >= 0.68f)
+            {
+                // Probe locally around the hit point instead of traversing from the top of the board a second time.
+                var nearHit = new float3(x, first.point.y + 0.06f, z);
+                if (_engine.Raycast(nearHit, down, out HitInfo tile, 0.26f, _tiles) &&
+                    tile.point.y >= first.point.y - 0.18f)
+                    tileHeight = tile.point.y;
+            }
+            return new Vector2(first.point.y, tileHeight);
         }
     }
 }
