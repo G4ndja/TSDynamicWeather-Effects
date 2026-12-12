@@ -109,19 +109,28 @@ namespace TSDynamicWeatherEffects
 
         public void SetSnowRoofs(SnowRoofMap map)
         {
-            if (_roofs == null || _roofs.width != map.Width || _roofs.height != map.Height)
+            bool resize = _roofs == null || _roofs.width != map.Width || _roofs.height != map.Height;
+            var texture = resize
+                ? new Texture2D(map.Width, map.Height, TextureFormat.RFloat, false, true)
+                    {
+                        name = "Snow shelter on loaded tiles", hideFlags = HideFlags.DontSave,
+                        filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
+                    }
+                : _roofs;
+            try
             {
-                if (_roofs != null) Object.Destroy(_roofs);
-                _roofs = new Texture2D(map.Width, map.Height, TextureFormat.RFloat, false, true)
-                {
-                    name = "Snow shelter on loaded tiles", hideFlags = HideFlags.DontSave,
-                    filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
-                };
-                _material.SetTexture(RoofMap, _roofs);
+                texture.SetPixelData(map.Heights, 0);
+                texture.Apply(false, false);
+                if (resize) _material.SetTexture(RoofMap, texture);
+                _material.SetVector(RoofGrid, new Vector4(map.MinX, map.MinZ, map.CellsPerUnit, 0f));
             }
-            _roofs.SetPixelData(map.Heights, 0);
-            _roofs.Apply(false, false);
-            _material.SetVector(RoofGrid, new Vector4(map.MinX, map.MinZ, map.CellsPerUnit, 0f));
+            catch
+            {
+                if (resize) Object.Destroy(texture);
+                throw;
+            }
+            if (resize && _roofs != null) Object.Destroy(_roofs);
+            _roofs = texture;
         }
 
         public void Update(Camera camera, Vector3 focus, Func<float, float, Vector2> sampleSurface,
@@ -296,6 +305,13 @@ namespace TSDynamicWeatherEffects
             _surfaces.Clear();
             _snow.Clear();
             _snowFailed = false;
+            if (_roofs != null)
+            {
+                _material.SetVector(RoofGrid, Vector4.zero);
+                _material.SetTexture(RoofMap, null);
+                Object.Destroy(_roofs);
+                _roofs = null;
+            }
             _coverage.Clear();
             _screenDrops.ClearImmediate();
             _wetness = _ripples = _puddles = _snowCover = _openSky = 0f;

@@ -122,15 +122,35 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 return lerp(lerp(c00, c10, t.x), lerp(c01, c11, t.x), t.y);
             }
 
-            float SnowShelter(float3 world)
+            float TileAbove(float2 cell, float worldY)
+            {
+                float2 uv = (cell + 0.5) * _WeatherRoofs_TexelSize.xy;
+                float bottom = tex2Dlod(_WeatherRoofs, float4(uv, 0, 0)).r;
+                return smoothstep(0.04, 0.16, bottom - worldY);
+            }
+
+            float SnowShelter(float3 world, float pixelSize)
             {
                 // The entire loaded board is available together. A camera move never
                 // changes the column selected for a world-space point.
                 float2 coord = (world.xz - _WeatherRoofGrid.xy) * _WeatherRoofGrid.z;
-                float2 uv = coord * _WeatherRoofs_TexelSize.xy;
-                if (_WeatherRoofGrid.z <= 0 || any(uv < 0) || any(uv >= 1)) return 0;
-                float bottom = tex2Dlod(_WeatherRoofs, float4(uv, 0, 0)).r;
-                return smoothstep(0.04, 0.16, bottom - world.y);
+                if (_WeatherRoofGrid.z <= 0 || any(coord < 0) || any(coord >= _WeatherRoofs_TexelSize.zw)) return 0;
+                // At a tile edge integrate only the portion of this pixel on each side.
+                // Compare heights first so a gap never interpolates a fictitious ceiling.
+                float2 cell = floor(coord);
+                float2 delta = frac(coord) - 0.5;
+                float span = clamp(pixelSize * _WeatherRoofGrid.z, 0.001, 1.0);
+                float2 overlap = saturate(0.5 - (0.5 - abs(delta)) / span);
+                float covered = TileAbove(cell, world.y);
+                [branch] if (any(overlap > 0))
+                {
+                    float2 step = sign(delta);
+                    float sideX = TileAbove(cell + float2(step.x, 0), world.y);
+                    float sideZ = TileAbove(cell + float2(0, step.y), world.y);
+                    float corner = TileAbove(cell + step, world.y);
+                    covered = lerp(lerp(covered, sideX, overlap.x), lerp(sideZ, corner, overlap.x), overlap.y);
+                }
+                return covered;
             }
 
             // Forward cameras have no G-buffer. Use the nearest depth baseline only on that path.
@@ -169,6 +189,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv);
                 if (!HasSurface(depth)) return 0;
                 float3 center = ViewPosition(uv, depth);
+                float pixelSize = abs(2.0 * center.z * _WeatherInvProjection[1].y * _WeatherDepthStep.w);
                 float3 source = tex2Dlod(_MainTex, float4(input.colorUv, 0, 0)).rgb;
                 float3 n;
                 float brightness = 1.0;
@@ -182,7 +203,6 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                     [branch] if (n.y < 0.76 && n.y > -0.22)
                     {
                         // Probe a fixed board-space width, clamped at very near/far zoom.
-                        float pixelSize = abs(2.0 * center.z * _WeatherInvProjection[1].y * _WeatherDepthStep.w);
                         float radius = clamp(round(0.045 / max(1e-5, pixelSize)), 1.0, 6.0);
                         float2 stepUv = radius * _WeatherDepthStep.zw;
                         fill = max(ShallowGroove(uv, float2(stepUv.x, 0.0), center),
@@ -207,7 +227,7 @@ Shader "Hidden/TSDynamicWeatherEffects/Surface"
                 }
                 float upward = smoothstep(0.22, 0.76, n.y);
                 float3 world = mul(_WeatherCameraToWorld, float4(center, 1.0)).xyz;
-                if (upward > 0.0) upward *= 1.0 - SnowShelter(world);
+                if (upward > 0.0) upward *= 1.0 - SnowShelter(world, pixelSize);
                 // Trilinear mip selection for the world-space grain, at the native pixel resolution.
                 float drift = tex2D(_WeatherNoise, world.xz * 0.085).r;
                 float grain = tex2D(_WeatherNoise, world.xz * 1.37 + 0.31).r;

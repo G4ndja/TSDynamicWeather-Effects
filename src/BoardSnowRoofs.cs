@@ -31,7 +31,9 @@ namespace TSDynamicWeatherEffects
         private readonly SnowRoofMap _map = new SnowRoofMap();
         private Board _board;
         private ulong _revision;
+        private uint _localRevision;
         private float _nextCheck;
+        private bool _retry;
 
         public JobHandle VisitChunk(in Zone.AssetsChunk chunk)
         {
@@ -42,9 +44,28 @@ namespace TSDynamicWeatherEffects
 
         public void Update(Board board, float now, WeatherSurface surface)
         {
-            if (board?.BoardPresentation == null || (board == _board && now < _nextCheck)) return;
+            if (board?.BoardPresentation == null || now < _nextCheck) return;
             _nextCheck = now + 0.35f;
-            bool changed = board != _board || board.MostRecentGlobalId != _revision;
+            try
+            {
+                Refresh(board, surface);
+                _retry = false;
+            }
+            catch (Exception error)
+            {
+                // A zone can disappear during a board transition. Keep the last complete
+                // GPU map and leave rain, particles and snow rendering operational.
+                if (!_retry) UnityEngine.Debug.LogWarning("Weather will retry reading board tiles: " + error);
+                _retry = true;
+                _nextCheck = now + 2f;
+            }
+        }
+
+        private void Refresh(Board board, WeatherSurface surface)
+        {
+            uint localRevision = board.LocalOps.MostRecentlyEnqueuedLocalId;
+            bool changed = _retry || board != _board || board.MostRecentGlobalId != _revision ||
+                localRevision != _localRevision;
             _sectors.Clear();
             board.AppendAllSectorIds(_sectors);
             int count = 0;
@@ -92,13 +113,7 @@ namespace TSDynamicWeatherEffects
             surface.SetSnowRoofs(_map);
             _board = board;
             _revision = board.MostRecentGlobalId;
-        }
-
-        public void Clear()
-        {
-            _board = null;
-            _zones.Clear();
-            _sectors.Clear();
+            _localRevision = localRevision;
         }
     }
 }

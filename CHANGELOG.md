@@ -1,3 +1,15 @@
+## v0.7.4
+
+### English
+
+- Snow beneath raised platforms and overhangs stays in place when you pan the camera. Dark strips no longer spread across the ground after the camera stops.
+- Hidden roofs still shelter rooms. Open ground in a wide cutaway keeps its snow when you zoom out.
+
+### Русский
+
+- При движении камеры снежный покров под платформами и навесами остаётся на месте. После остановки камеры по земле больше не расползаются тёмные полосы.
+- Скрытые крыши по-прежнему защищают комнаты. При отдалении камеры снег на открытой земле в широком срезе сохраняется.
+
 ## v0.7.3
 
 ### English

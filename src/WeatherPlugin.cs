@@ -210,6 +210,7 @@ namespace TSDynamicWeatherEffects
             if (frame.RainStrength <= 0f && frame.Puddles <= 0f && frame.SnowCover <= 0f)
             {
                 _surface?.Stop();
+                _snowRoofs = null;
                 return;
             }
             try
@@ -226,7 +227,7 @@ namespace TSDynamicWeatherEffects
             {
                 _surface?.Dispose();
                 _surface = null;
-                _snowRoofs?.Clear();
+                _snowRoofs = null;
                 _surfaceFailed = true;
                 Logger.LogError(error);
             }
@@ -246,7 +247,7 @@ namespace TSDynamicWeatherEffects
             _lighting.Restore();
             _rainAudio?.Stop();
             _surface?.Stop();
-            _snowRoofs?.Clear();
+            _snowRoofs = null;
             _audioFailed = _surfaceFailed = false;
             _nextCoverCheck = 0f;
             _shelter?.Invalidate();
