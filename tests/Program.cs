@@ -37,6 +37,7 @@ namespace Weather.Tests
             TestWeatherPacketAndStore();
             TestMultiplayerGmPlayerSync();
             TestConcurrentGmsAndRejoin();
+            TestSnowJoin();
             TestScreenDropletsIndoorFade();
             Console.WriteLine("PASS transitions, snow cover, tracks, login badge, shelter cache, packet codec, GM sync, and droplet fade");
         }
@@ -237,6 +238,7 @@ namespace Weather.Tests
             Check(!WeatherPacket.TryReadRequest(req, boardB), "Wrong board request accepted.");
 
             byte[] snap = WeatherPacket.EncodeSnapshot(boardA, 7u, storm, snapImmediate: true);
+            Check(snap.Length == 31, "Legacy snapshot size changed.");
             Check(WeatherPacket.TryReadSnapshot(snap, boardA, out uint rev, out WeatherState decoded, out bool immediate),
                 "Valid snapshot rejected.");
             Check(rev == 7u && decoded == storm && immediate, "Decoded snapshot fields mismatch.");
@@ -396,6 +398,61 @@ namespace Weather.Tests
             Check(wire.Count == 1 && wire[0].target == 0, "Remaining GM did not take over after publisher left.");
             a.SetPhotonRoom(board, 1, false, Array.Empty<int>());
             Check(!a.CanEdit && a.ActiveState == rain, "Leaving GM mode changed the solo preview.");
+        }
+
+        private static void TestSnowJoin()
+        {
+            var board = Guid.NewGuid();
+            int[] gms = { 1 };
+            var weather = new WeatherTransitions();
+            double now = 100;
+            var gm = new WeatherSyncSession(null) { ReadSnowCover = () => weather.SnowCoverAt(now) };
+            gm.SetPhotonRoom(board, 1, true, gms);
+            gm.ConsumeSnapSignal();
+            var wire = new List<byte[]>();
+            bool Send(int target, byte[] data) { if (target == 2) wire.Add(data); return true; }
+            gm.Tick((float)now, Send);
+            foreach (WeatherKind kind in new[] { WeatherKind.Snow, WeatherKind.Off, WeatherKind.Rain })
+            {
+                weather.Snap(kind == WeatherKind.Snow ? WeatherKind.Off : WeatherKind.Snow, Intensity.Heavy);
+                var state = WeatherState.Default.WithTier(Intensity.Heavy).WithMode(kind);
+                gm.TrySetGmState(state);
+                weather.Update(kind, state.Tier, now);
+                now += 10;
+                wire.Clear();
+                gm.Receive(2, WeatherPacket.EncodeRequest(board));
+                gm.Tick((float)now, (target, data) => data.Length != 35 && Send(target, data));
+                Check(wire.Count == 0, "A failed layer send was replaced by the v1 fallback.");
+                gm.Tick((float)now, Send);
+                Check(wire.Count == 2 && wire[0].Length == 35 && wire[1].Length == 31,
+                    "Joining during snowfall or melt needs a layer and a v1 fallback.");
+                for (int first = 0; first <= 1; ++first)
+                {
+                    var player = new WeatherSyncSession(null);
+                    player.SetPhotonRoom(board, 2, false, gms);
+                    player.ConsumeSnapSignal();
+                    player.Receive(1, wire[first]);
+                    player.Receive(1, wire[1 - first]);
+                    Check(player.ConsumeSnap(out float? cover) && cover.HasValue && player.ActiveState == state,
+                        "Layer lost during snapshot delivery.");
+                    var joined = new WeatherTransitions();
+                    joined.SnapWithSnow(kind, state.Tier, 12345, cover);
+                    foreach (int dt in new[] { 0, 5, 30, 90 })
+                        Check(Near(joined.Update(kind, state.Tier, 12345 + dt).SnowCover, weather.SnowCoverAt(now + dt)),
+                            "Late joiner did not continue settling or melting from the GM's layer.");
+                    player.Receive(1, wire[0]);
+                    Check(!player.ConsumeSnapSignal(), "A duplicate layer restarted melting.");
+                }
+            }
+
+            wire.Clear();
+            gm.TryApplyImmediately();
+            gm.Receive(2, WeatherPacket.EncodeRequest(board));
+            gm.Tick((float)now, Send);
+            Check(wire.Count == 1 && wire[0].Length == 31, "Apply Immediately resent the previous partial layer.");
+            foreach (float invalid in new[] { float.NaN, -0.01f, 1.1f })
+                Check(!WeatherPacket.TryReadSnapshot(WeatherPacket.EncodeSnapshotWithSnow(board, 2, gm.ActiveState, true, invalid),
+                    board, out _, out _, out _), "Invalid snow layer accepted.");
         }
 
         private static void TestScreenDropletsIndoorFade()

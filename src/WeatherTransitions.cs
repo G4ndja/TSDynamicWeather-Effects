@@ -121,7 +121,7 @@ namespace TSDynamicWeatherEffects
             return current;
         }
 
-        private float SnowCoverAt(double now)
+        public float SnowCoverAt(double now)
         {
             // Measure from the last weather change so frame rate and tier switches never reset the layer.
             double elapsed = Math.Max(0, now - _started);
@@ -132,13 +132,19 @@ namespace TSDynamicWeatherEffects
             return (float)Math.Max(0, _from.SnowCover - elapsed / meltTime);
         }
 
-        public void Snap(WeatherKind kind, Intensity tier)
+        public void Snap(WeatherKind kind, Intensity tier) => SnapWithSnow(kind, tier, 0, null);
+
+        public void SnapWithSnow(WeatherKind kind, Intensity tier, double now, float? snowCover)
         {
+            _started = now;
             _kind = kind;
             _tier = tier;
             _from = _target = Target(kind, tier);
+            if (snowCover.HasValue)
+                _from = new WeatherFrame(_target.LightRain, _target.ModerateRain, _target.HeavyRain,
+                    _target.SnowRate, snowCover: snowCover.Value);
             _puddlesFrom = _puddlesTarget = _target.RainStrength;
-            IsTransitioning = false;
+            IsTransitioning = _from.SnowCover != _target.SnowCover;
         }
 
         private static WeatherFrame Target(WeatherKind kind, Intensity tier)

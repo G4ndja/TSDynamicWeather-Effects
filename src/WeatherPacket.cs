@@ -8,12 +8,13 @@ namespace TSDynamicWeatherEffects
         public const byte EventCode = 180;
         public const int RequestBytes = 27;
         public const int SnapshotBytes = 31;
-        public const int MaxBytes = SnapshotBytes;
+        public const int MaxBytes = SnapshotBytes + sizeof(float);
 
         private const uint Magic = 0x57545354; // TSTW
         private const byte Version = 1;
         private const byte KindRequest = 1;
         private const byte KindSnapshot = 2;
+        private const byte KindSnowSnapshot = 3;
         private const byte FlagSnapImmediate = 1;
 
         public static byte[] EncodeRequest(Guid board)
@@ -29,13 +30,17 @@ namespace TSDynamicWeatherEffects
             return output.ToArray();
         }
 
-        public static byte[] EncodeSnapshot(Guid board, uint revision, WeatherState state, bool snapImmediate)
+        public static byte[] EncodeSnapshot(Guid board, uint revision, WeatherState state, bool snapImmediate) =>
+            EncodeSnapshotWithSnow(board, revision, state, snapImmediate, null);
+
+        public static byte[] EncodeSnapshotWithSnow(Guid board, uint revision, WeatherState state, bool snapImmediate,
+            float? snowCover)
         {
-            var output = new MemoryStream(SnapshotBytes);
+            var output = new MemoryStream(snowCover.HasValue ? MaxBytes : SnapshotBytes);
             using var writer = new BinaryWriter(output);
             writer.Write(Magic);
             writer.Write(Version);
-            writer.Write(KindSnapshot);
+            writer.Write(snowCover.HasValue ? KindSnowSnapshot : KindSnapshot);
             writer.Write(snapImmediate ? FlagSnapImmediate : (byte)0);
             writer.Write(board.ToByteArray());
             writer.Write(revision);
@@ -43,6 +48,7 @@ namespace TSDynamicWeatherEffects
             writer.Write((byte)state.Tier);
             writer.Write((byte)state.Wind);
             writer.Write(state.PackFlags());
+            if (snowCover.HasValue) writer.Write(snowCover.Value);
             return output.ToArray();
         }
 
@@ -64,24 +70,31 @@ namespace TSDynamicWeatherEffects
             return board == expectedBoard && revision == 0;
         }
 
-        public static bool TryReadSnapshot(
+        public static bool TryReadSnapshot(byte[] data, Guid expectedBoard, out uint revision,
+            out WeatherState state, out bool snapImmediate) =>
+            TryReadSnapshotWithSnow(data, expectedBoard, out revision, out state, out snapImmediate, out _);
+
+        public static bool TryReadSnapshotWithSnow(
             byte[] data,
             Guid expectedBoard,
             out uint revision,
             out WeatherState state,
-            out bool snapImmediate)
+            out bool snapImmediate,
+            out float? snowCover)
         {
             revision = 0;
             state = WeatherState.Default;
             snapImmediate = false;
-            if (data == null || data.Length != SnapshotBytes || expectedBoard == Guid.Empty)
+            snowCover = null;
+            if (data == null || (data.Length != SnapshotBytes && data.Length != MaxBytes) || expectedBoard == Guid.Empty)
                 return false;
 
+            bool extended = data.Length == MaxBytes;
             using var input = new MemoryStream(data, false);
             using var reader = new BinaryReader(input);
             if (reader.ReadUInt32() != Magic ||
                 reader.ReadByte() != Version ||
-                reader.ReadByte() != KindSnapshot)
+                reader.ReadByte() != (extended ? KindSnowSnapshot : KindSnapshot))
                 return false;
 
             byte flags = reader.ReadByte();
@@ -107,6 +120,12 @@ namespace TSDynamicWeatherEffects
                 return false;
 
             snapImmediate = (flags & FlagSnapImmediate) != 0;
+            if (extended)
+            {
+                float layer = reader.ReadSingle();
+                if (!snapImmediate || !(layer >= 0f && layer <= 1f)) return false;
+                snowCover = layer;
+            }
             state = WeatherState.FromFlags(
                 (WeatherKind)rawMode,
                 (Intensity)rawTier,

@@ -60,7 +60,10 @@ namespace TSDynamicWeatherEffects
 
             string boardsFile = Path.Combine(Paths.ConfigPath, PluginName, "boards.cfg");
             _store = new BoardWeatherStore(boardsFile, msg => Logger.LogWarning(msg));
-            _session = new WeatherSyncSession(_store);
+            _session = new WeatherSyncSession(_store)
+            {
+                ReadSnowCover = () => _transitions.SnowCoverAt(Time.unscaledTimeAsDouble)
+            };
             _photonSync = new WeatherPhotonSync(_session, Logger);
             _window = new WeatherWindow(_session, _rainVolume);
         }
@@ -114,9 +117,9 @@ namespace TSDynamicWeatherEffects
                 _rainAudio?.AllowRetry();
                 _appliedState = state;
             }
-            if (_session.ConsumeSnapSignal())
+            if (_session.ConsumeSnap(out float? snowCover))
             {
-                _transitions.Snap(state.Mode, state.Tier);
+                _transitions.SnapWithSnow(state.Mode, state.Tier, Time.unscaledTimeAsDouble, snowCover);
             }
 
             WeatherFrame frame = _transitions.Update(state.Mode, state.Tier, Time.unscaledTimeAsDouble);

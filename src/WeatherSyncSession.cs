@@ -41,14 +41,21 @@ namespace TSDynamicWeatherEffects
         public bool HasRemoteGm => _gmActors.Count > 0 && (!_localGm || _gmActors.Count > 1);
         public bool HasReceivedSync => _hasRemoteSnapshot;
 
-        public bool ConsumeSnapSignal()
+        public Func<float> ReadSnowCover { private get; set; }
+        public bool ConsumeSnapSignal() => ConsumeSnap(out _);
+
+        public bool ConsumeSnap(out float? snowCover)
         {
+            snowCover = _snapCover;
+            _snapCover = null;
             if (!_snapSignal) return false;
             _snapSignal = false;
             return true;
         }
 
         private bool _snapSignal;
+        private float? _snapCover;
+        private bool _allowSnowUpgrade;
 
         /// <summary>
         /// Updates local board and role even before Photon room attachment completes.
@@ -68,6 +75,7 @@ namespace TSDynamicWeatherEffects
 
             if (boardChanged)
             {
+                _snapCover = null;
                 _gmActors.Clear();
                 _pendingDirectReplies.Clear();
                 _localActor = 0;
@@ -182,6 +190,7 @@ namespace TSDynamicWeatherEffects
             _broadcastSnap |= snapImmediate;
             if (snapImmediate)
             {
+                _snapCover = null;
                 _snapSignal = true;
                 _nextSendTime = 0f;
             }
@@ -190,14 +199,7 @@ namespace TSDynamicWeatherEffects
 
         public bool TryApplyImmediately()
         {
-            if (!CanEdit) return false;
-            _publisher = _localActor;
-            _revision++;
-            _broadcastPending = true;
-            _broadcastSnap = true;
-            _snapSignal = true;
-            _nextSendTime = 0f;
-            return true;
+            return TrySetGmState(ActiveState, snapImmediate: true);
         }
 
         public void Receive(int sender, byte[] packet)
@@ -219,14 +221,27 @@ namespace TSDynamicWeatherEffects
             if (!_gmActors.Contains(sender))
                 return;
 
-            if (!WeatherPacket.TryReadSnapshot(packet, _board, out uint revision, out WeatherState incoming, out bool snap))
+            if (!WeatherPacket.TryReadSnapshotWithSnow(packet, _board, out uint revision, out WeatherState incoming,
+                    out bool snap, out float? snowCover))
                 return;
 
             // Equal revisions are concurrent edits. The same lower actor ID wins on
             // every peer regardless of delivery order, including on both co-GMs.
-            if (revision < _revision || (revision == _revision && sender >= _publisher))
+            if (revision == _revision && sender == _publisher)
+            {
+                // A v1 reply or a simultaneous broadcast may have arrived first.
+                if (_allowSnowUpgrade && snowCover.HasValue && incoming == ActiveState)
+                {
+                    _snapCover = snowCover;
+                    _snapSignal = true;
+                    _allowSnowUpgrade = false;
+                }
+                return;
+            }
+            if (revision < _revision || (revision == _revision && sender > _publisher))
                 return;
 
+            _allowSnowUpgrade = !snowCover.HasValue && (snap || _unansweredRequests > 0);
             _publisher = sender;
             _revision = revision;
             _hasRemoteSnapshot = true;
@@ -236,6 +251,7 @@ namespace TSDynamicWeatherEffects
             ActiveState = incoming;
             if (_localGm) _store?.Save(_board, incoming);
 
+            _snapCover = snowCover;
             if (snap) _snapSignal = true;
         }
 
@@ -249,6 +265,17 @@ namespace TSDynamicWeatherEffects
                 while (_pendingDirectReplies.Count > 0)
                 {
                     int targetActor = _pendingDirectReplies.Peek();
+                    // Reliable, ordered Photon delivery. During settling/melting, send the current
+                    // layer first. Older clients ignore the extension and use the normal v1 reply.
+                    // Updated clients already know that revision and discard its duplicate.
+                    if (!_snapSignal && ReadSnowCover != null)
+                    {
+                        float cover = ReadSnowCover();
+                        float target = ActiveState.Mode == WeatherKind.Snow ? 1f : 0f;
+                        if (cover != target && !send(targetActor,
+                                WeatherPacket.EncodeSnapshotWithSnow(_board, _revision, ActiveState, true, cover)))
+                            break;
+                    }
                     byte[] reply = WeatherPacket.EncodeSnapshot(_board, _revision, ActiveState, snapImmediate: true);
                     if (!send(targetActor, reply)) break;
                     _pendingDirectReplies.Dequeue();
