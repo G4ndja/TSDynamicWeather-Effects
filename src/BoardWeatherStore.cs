@@ -16,6 +16,7 @@ namespace TSDynamicWeatherEffects
         private readonly Action<string> _warn;
         private readonly Dictionary<Guid, WeatherState> _boards = new Dictionary<Guid, WeatherState>();
         private bool _loaded;
+        private bool _dirty;
 
         public BoardWeatherStore(string filePath, Action<string> warn = null)
         {
@@ -34,18 +35,20 @@ namespace TSDynamicWeatherEffects
         {
             if (board == Guid.Empty) return;
             EnsureLoaded();
-            if (_boards.TryGetValue(board, out WeatherState existing) && existing == state)
-                return;
-
-            _boards[board] = state;
-            FlushToDisk();
+            if (!_boards.TryGetValue(board, out WeatherState existing) || existing != state)
+            {
+                _boards[board] = state;
+                _dirty = true;
+            }
+            // Do not replace a file we could not read. Retry unsaved edits on the next Save,
+            // including when the GM applies the same settings again.
+            if (_loaded && _dirty) FlushToDisk();
         }
 
         private void EnsureLoaded()
         {
             if (_loaded) return;
-            _loaded = true;
-            if (string.IsNullOrEmpty(_filePath) || !File.Exists(_filePath)) return;
+            if (string.IsNullOrEmpty(_filePath)) return;
 
             try
             {
@@ -63,10 +66,15 @@ namespace TSDynamicWeatherEffects
                     if (!int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int wind)) continue;
                     if (!byte.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte flags)) continue;
 
-                    _boards[board] = WeatherState.FromFlags(
-                        (WeatherKind)mode, (Intensity)tier, (WindStrength)wind, flags);
+                    // Edits made while the file was locked take precedence on retry.
+                    if (!_dirty || !_boards.ContainsKey(board))
+                        _boards[board] = WeatherState.FromFlags(
+                            (WeatherKind)mode, (Intensity)tier, (WindStrength)wind, flags);
                 }
+                _loaded = true;
             }
+            catch (FileNotFoundException) { _loaded = true; }
+            catch (DirectoryNotFoundException) { _loaded = true; }
             catch (Exception ex)
             {
                 _warn?.Invoke("Could not read saved board weather: " + ex.Message);
@@ -76,6 +84,7 @@ namespace TSDynamicWeatherEffects
         private void FlushToDisk()
         {
             if (string.IsNullOrEmpty(_filePath)) return;
+            string tempPath = _filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 string directory = Path.GetDirectoryName(_filePath);
@@ -95,14 +104,17 @@ namespace TSDynamicWeatherEffects
                       .AppendLine();
                 }
 
-                string tempPath = _filePath + ".tmp";
                 File.WriteAllText(tempPath, sb.ToString(), Encoding.UTF8);
                 if (File.Exists(_filePath))
-                    File.Delete(_filePath);
-                File.Move(tempPath, _filePath);
+                    File.Replace(tempPath, _filePath, null);
+                else
+                    File.Move(tempPath, _filePath);
+                _dirty = false;
             }
             catch (Exception ex)
             {
+                try { File.Delete(tempPath); }
+                catch (Exception cleanup) { _warn?.Invoke("Could not clean up weather file: " + cleanup.Message); }
                 _warn?.Invoke("Could not save board weather: " + ex.Message);
             }
         }

@@ -252,6 +252,29 @@ namespace Weather.Tests
                 var readerStore = new BoardWeatherStore(tempFile);
                 Check(readerStore.GetOrDefault(boardA) == storm, "BoardWeatherStore failed to persist boardA weather.");
                 Check(readerStore.GetOrDefault(boardB) == WeatherState.Default, "Unknown board must return Default.");
+                var winter = storm.WithMode(WeatherKind.Snow);
+                int warnings = 0;
+                var retry = new BoardWeatherStore(tempFile, _ => ++warnings);
+                using (File.Open(tempFile, FileMode.Open, FileAccess.Read, FileShare.None))
+                    retry.Save(boardB, winter);
+                Check(warnings == 1 && retry.GetOrDefault(boardB) == winter && retry.GetOrDefault(boardA) == storm,
+                    "Retry after a failed read lost either a pending edit or an existing board.");
+                retry.Save(boardB, winter);
+                var restored = new BoardWeatherStore(tempFile);
+                Check(restored.GetOrDefault(boardA) == storm && restored.GetOrDefault(boardB) == winter,
+                    "Saving after a failed read replaced the other board.");
+                // Windows denies replacement while a reader has not granted delete sharing.
+                if (OperatingSystem.IsWindows())
+                {
+                    using (File.Open(tempFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                        retry.Save(boardA, winter);
+                    Check(warnings == 2 && new BoardWeatherStore(tempFile).GetOrDefault(boardA) == storm,
+                        "A failed write damaged the original file.");
+                    retry.Save(boardA, winter);
+                    var recovered = new BoardWeatherStore(tempFile);
+                    Check(recovered.GetOrDefault(boardA) == winter && recovered.GetOrDefault(boardB) == winter,
+                        "Repeating the same settings did not retry a failed write.");
+                }
             }
             finally
             {
