@@ -1,3 +1,19 @@
+## v0.7.3
+
+### English
+
+- Rooms under hidden roofs stay clear of snow when you move the camera or zoom out.
+- Players joining during snowfall or a thaw see the current snow cover when both they and the GM use this update.
+- Simultaneous edits by multiple GMs now resolve consistently. Players request fresh weather after reconnecting.
+- Board weather saves are safer if the file is temporarily locked. Clear weather uses less CPU, and a miniature rendering error no longer interrupts rain.
+
+### Русский
+
+- При движении камеры и отдалении в помещениях под скрытой крышей больше не появляется снег.
+- Если у мастера и игрока установлено это обновление, при подключении во время снегопада или оттепели игрок увидит уже выпавший или частично растаявший снег.
+- Одновременные изменения погоды несколькими мастерами теперь дают одинаковый результат у всех. После переподключения игроки заново запрашивают погоду.
+- Сохранение погоды стало надёжнее при временной блокировке файла. В ясную погоду снизилась нагрузка на процессор, а ошибка отрисовки миниатюры больше не прерывает дождь.
+
 ## v0.7.2
 
 ### English
